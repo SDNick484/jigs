@@ -32,7 +32,8 @@ Read the repo's agent rules file (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, which
 - the verification gate (the exact commands CI runs; e.g. `pytest && ruff check . && ruff format --check . && mypy && python scripts/sync_shared.py --check`);
 - which files are shared or generated and must not be edited;
 - what has to change together with a new tool or feature (README row, CHANGELOG `[Unreleased]`, a test registry such as `TOOL_NAMES`, a numbered checklist such as HARDWARE_VALIDATION steps, an assumption registry);
-- how PRs are written (template, `Closes #N`, attribution lines).
+- how PRs are written (template, `Closes #N`, attribution lines);
+- the installer and its service files (script, init script or unit, config template), if the repo ships an installer, and the distribution its rules say it deploys on. They become the pre-push check's `--installer` globs and the image for the rehearsal in step 1e.
 
 Where these disagree with this skill, the repo wins. They are why the skill works in sibling repos without edits: the skill knows the shape of the work, the repo knows its rules.
 
@@ -114,10 +115,11 @@ The orchestrator does all clones, fetches and pushes **one at a time**. Workers 
 
 ```sh
 python3 <skill-dir>/scripts/prepush_check.py <worktree> --base <what it started from> --issue <N> \
-    --forbid '<shared or generated files>' --other-lane '<files of parallel lanes>' --require '<changes-together files>'
+    --forbid '<shared or generated files>' --other-lane '<files of parallel lanes>' --require '<changes-together files>' \
+    --installer '<installer and service files>'
 ```
 
-A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe. On `FAIL`, resume the worker with the output and check again. A `read:` line is yours to judge (`references/worker-brief.md`). Then restack if planned, run the gate on each restacked branch, push, and open the PRs.
+A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe. On `FAIL`, resume the worker with the output and check again. A `read:` line is yours to judge (`references/worker-brief.md`). When one says the branch touches the installer, rehearse it before the push: `references/installer-rehearsal.md`. Then restack if planned, run the gate on each restacked branch, push, and open the PRs.
 
 ### 1f. Verify CI yourself
 
@@ -130,7 +132,7 @@ For each PR, run `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO <PR>` until
 
 ### 1g. Report once
 
-When every started PR is `GREEN` (or definitively stuck), send one message: the table in `references/planning.md` (PR, what it does, what to check when reviewing, what is unverified on hardware), then the merge steps written out one per line (which PR, "merge commit, not squash", then "say merged and wait for the restack" before the next: a squash rewrites what the next branch sits on and brings the conflicts back), then the held issues with reasons and questions.
+When every started PR is `GREEN` (or definitively stuck), send one message: the table in `references/planning.md` (PR, what it does, what to check when reviewing, what is unverified on hardware), then the merge steps written out one per line (which PR, "merge commit, not squash", then "say merged and wait for the restack" before the next: a squash rewrites what the next branch sits on and brings the conflicts back), then the held issues with reasons and questions. For each PR whose installer changed, say whether it was rehearsed (clean and upgrade, and whether the service answered) or not rehearsed and why; "not rehearsed" is never left out.
 
 ### 1h. When the owner says "merged"
 
@@ -162,6 +164,7 @@ For a written plan with numbered tasks (and usually a spec beside it) that shoul
 - `references/plan-to-queue.md`: seeding an empty repo, sizing issues, writing dependencies for parallel work.
 - `references/worker-brief.md`: worker setup, the brief each worker gets, the ledger, the pre-push check.
 - `references/harnesses/`: one file per harness (Claude Code, Antigravity, OpenAI Codex): how to dispatch, resume and wait, the model for each tier. Read only yours.
+- `references/installer-rehearsal.md`: what to run when the pre-push check says a branch changed the installer, and what the report says if it could not be run.
 - `references/after-merge.md`: restacking, conflict checks, shallow-clone repair.
 - `references/example-harmony.md`: the 2026-11-12 run and the dry-run plan for #30 to #33.
 - `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/landed.py`: run them; read them only to change them.

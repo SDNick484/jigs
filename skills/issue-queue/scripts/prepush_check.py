@@ -2,7 +2,8 @@
 """Check a worker's finished branch before it is pushed or built on, the same way every time.
 
 Usage: prepush_check.py WORKTREE --base REF --issue N
-                        [--forbid GLOB]... [--other-lane GLOB]... [--require GLOB]... [--body PATH]
+                        [--forbid GLOB]... [--other-lane GLOB]... [--require GLOB]...
+                        [--installer GLOB]... [--body PATH]
 
   WORKTREE      the worker's git worktree, with its branch checked out
   --base        what the branch started from: the default branch, or the branch below it in its lane.
@@ -13,6 +14,10 @@ Usage: prepush_check.py WORKTREE --base REF --issue N
   --other-lane  a file that belongs to an issue running in a parallel lane (repeatable)
   --require     a file that has to change together with this kind of work, such as CHANGELOG.md
                 or 'tests/*' (repeatable; met when any changed file matches)
+  --installer   an installer or service file of the repo (repeatable). When the diff touches one,
+                a `read:` line says it has to be rehearsed before the push
+                (references/installer-rehearsal.md). Never a failure: this script cannot run a
+                container, so the rehearsal is the orchestrator's to do or to report as not done.
   --body        the PR description; default WORKTREE/.queue/PR_BODY.md
 
 Git only: no network and nothing to install. Patterns match the whole path and `*` also matches
@@ -48,7 +53,8 @@ def matching(files: list[str], patterns: list[str]) -> list[str]:
 
 
 def check(worktree: str, base: str, issue: int, forbid: list[str], other_lane: list[str],
-          require: list[str], body_path: Path) -> tuple[list[str], list[str], list[str]]:
+          require: list[str], body_path: Path,
+          installer: list[str] | None = None) -> tuple[list[str], list[str], list[str]]:
     """Return (failures, things to read, changed files)."""
     fails: list[str] = []
     reads: list[str] = []
@@ -67,6 +73,11 @@ def check(worktree: str, base: str, issue: int, forbid: list[str], other_lane: l
     missing = [p for p in require if not matching(changed, [p])]
     if missing:
         fails.append(f"expected to change, not in the diff: {', '.join(missing)}")
+
+    rehearse = matching(changed, installer or [])
+    if rehearse:
+        reads.append(f"the diff touches the installer ({', '.join(rehearse)}): rehearse it before the push, "
+                     "see references/installer-rehearsal.md")
 
     if not body_path.is_file():
         fails.append(f"no PR description at {body_path} (PR_BODY.md)")
@@ -89,12 +100,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--forbid", action="append", default=[])
     parser.add_argument("--other-lane", action="append", default=[])
     parser.add_argument("--require", action="append", default=[])
+    parser.add_argument("--installer", action="append", default=[])
     parser.add_argument("--body")
     args = parser.parse_args(argv)
     body = Path(args.body) if args.body else Path(args.worktree) / ".queue" / "PR_BODY.md"
     try:
         fails, reads, changed = check(args.worktree, args.base, args.issue, args.forbid,
-                                      args.other_lane, args.require, body)
+                                      args.other_lane, args.require, body, args.installer)
     except RuntimeError as err:
         print(f"ERROR {err}", file=sys.stderr)
         return 2
