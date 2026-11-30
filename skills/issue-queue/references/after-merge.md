@@ -55,12 +55,39 @@ git diff origin/main -- <file>                  # after: read every conflicted r
 
 Then run the full gate (not only the touched tests), and `ci_state.py` after the push.
 
+## Clean up what merged
+
+Every worker left a worktree and a virtualenv under `<clone>/.worktrees/`, and a local branch. Do this after the restack, not before: a squash-merged branch below another needs its old tip for `git rebase --onto`, and the tip is easiest to find while the branch still exists. Dry run first, and show the owner the table:
+
+```sh
+python3 <skill-dir>/scripts/cleanup_merged.py <clone>                # a table, nothing changes
+python3 <skill-dir>/scripts/cleanup_merged.py <clone> --apply        # removes the REMOVE rows
+```
+
+One verdict per worktree under `.worktrees/`, whether this run made it or an earlier one left it:
+
+- `REMOVE`: a pull request from the branch is merged, its merge commit is on the default branch, the branch has nothing past what was merged, and the worktree is clean. `--apply` runs `git worktree remove`, then `git branch -D`, then `git worktree prune`.
+- `KEEP_OPEN`: a pull request from the branch is open. Still in use.
+- `KEEP_DIRTY`: changes or untracked files outside `.queue/`. Work no one has committed; never removed.
+- `KEEP_UNMERGED`: commits no merged pull request has, or no pull request at all. This includes a branch that got commits after its pull request merged, and one merged into another pull request's branch (`landed.py` says `NOT_ON_DEFAULT`).
+
+The verdict comes from the pull request, not from `git branch --merged`: after a squash merge the branch is not an ancestor of the default branch, so git calls finished work unmerged and the check would keep everything.
+
+What it never does, so none of it needs a second look: no `--force` (git itself refuses a worktree with changes), no remote branch deleted (a merged branch on GitHub is the owner's setting, see the note on opening the PR in `worker-brief.md`), nothing outside `.worktrees/`. `-D` on the branch is safe only because the script has just shown the work is on the default branch; do not run it by hand on anything else.
+
+If a `REMOVE` row fails (a locked worktree, a file git will not discard), the script says so and goes on. Report it; do not retry with `--force`. `git worktree remove` also refuses a worktree whose `.queue/` folder is not excluded from git, so a run whose setup skipped the exclude lines in `worker-brief.md` sees every row fail the same way.
+
+Then update the ledger: take the removed rows out. When no open row is left in the ledger, the run is finished: say so, and say that `<clone>/.worktrees/shared-rules.md` and the ledger can be deleted (they are not removed for you: they are the record if the owner asks what happened).
+
 ## After "merged": the two-line report
 
-Set the merged row's stage to `merged` in the ledger, and change "Started from" on each branch that was rebased onto the default branch. Then report:
+Set the merged row's stage to `merged` in the ledger, and change "Started from" on each branch that was rebased onto the default branch. Then report, with the cleanup count on the second line and every `KEEP_DIRTY` row named with its path:
 
 ```
 #26 is in main. #27 and #28 are rebased on it, the gate passes on both, and CI is green on both. Next to merge: #27.
+Cleaned up 1 worktree and branch; kept 1 with uncommitted work: <clone>/.worktrees/rate-limit-ui.
 ```
+
+When that was the last open row: "The run is finished: shared-rules.md and the ledger can go."
 
 Then re-sort the queue (`scan_queue.py`): a merged PR may unblock an issue. If one becomes runnable, say so and include it in the plan; start it if the plan is unambiguous.
