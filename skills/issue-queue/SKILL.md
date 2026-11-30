@@ -21,6 +21,7 @@ It was built from the hand run in `mcp-server-harmony` on 2026-11-12 (PRs #26 to
 - **Never says green from an agent's word.** Only `scripts/ci_state.py` decides.
 - **Never commits to the default branch.** One exception: the seeding commit in a repo with no commits (section 3), documents only, and only when the owner says so. Everything else reaches the default branch through a PR the owner merges.
 - **Never changes repository settings** (branch protection, auto-delete of merged branches, secrets). If a setting would help, it says which and why; turning it on is the owner's.
+- **Removes only what it can show is done.** Worktrees and local branches go only when their PR is merged and landed on the default branch and the worktree is clean (`scripts/cleanup_merged.py`). Never with `--force`, never a remote branch, never anything outside `.worktrees/`. Work that is uncommitted or unmerged is named in the report, not deleted.
 - Never force-pushes a branch it did not create, and never skips, xfails or loosens a test to get green.
 
 When it stops early, it says which issue, which step, the exact command and output, and what it needs from the owner.
@@ -136,7 +137,7 @@ When every started PR is `GREEN` (or definitively stuck), send one message: the 
 
 ### 1h. When the owner says "merged"
 
-Follow `references/after-merge.md`: first run `python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR>...` on what was merged, and stop on anything but `LANDED` (a PR can be merged without reaching the default branch); then deepen the clone, rebase what is left onto the new `main`, resolve conflicts, run the full gate, look at every table and list literal a conflict touched, push with `--force-with-lease`, re-check CI, and report in two lines. Re-sort the queue: a merge may have unblocked an issue.
+Follow `references/after-merge.md`: first run `python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR>...` on what was merged, and stop on anything but `LANDED` (a PR can be merged without reaching the default branch); then deepen the clone, rebase what is left onto the new `main`, resolve conflicts, run the full gate, look at every table and list literal a conflict touched, push with `--force-with-lease`, re-check CI, clean up the worktrees and local branches that merged (`scripts/cleanup_merged.py`, dry run first), and report in two lines. Re-sort the queue: a merge may have unblocked an issue.
 
 ## 2. Write a prompt issue
 
@@ -165,6 +166,6 @@ For a written plan with numbered tasks (and usually a spec beside it) that shoul
 - `references/worker-brief.md`: worker setup, the brief each worker gets, the ledger, the pre-push check.
 - `references/harnesses/`: one file per harness (Claude Code, Antigravity, OpenAI Codex): how to dispatch, resume and wait, the model for each tier. Read only yours.
 - `references/installer-rehearsal.md`: what to run when the pre-push check says a branch changed the installer, and what the report says if it could not be run.
-- `references/after-merge.md`: restacking, conflict checks, shallow-clone repair.
+- `references/after-merge.md`: restacking, conflict checks, shallow-clone repair, cleaning up what merged.
 - `references/example-harmony.md`: the 2026-11-12 run and the dry-run plan for #30 to #33.
-- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/landed.py`: run them; read them only to change them.
+- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/landed.py`, `scripts/cleanup_merged.py`: run them; read them only to change them.
