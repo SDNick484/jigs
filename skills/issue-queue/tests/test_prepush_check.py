@@ -139,6 +139,40 @@ class Repo(unittest.TestCase):
         code, out = self.run_check("--other-lane", "other.py")
         self.assertEqual(code, 0, out)
 
+    def test_a_changed_installer_is_flagged_to_rehearse_not_failed(self):
+        self.commit({"app.py": "x = 1\n", "deploy/install.sh": "#!/bin/sh\n", "deploy/app.initd": "# service\n"})
+        self.write(".queue/PR_BODY.md", GOOD_BODY)
+        code, out = self.run_check("--installer", "deploy/*")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("OK"), out)
+        line = next(ln for ln in out.splitlines() if "rehearse" in ln)
+        self.assertTrue(line.strip().startswith("read:"), line)
+        self.assertIn("deploy/install.sh", line)
+        self.assertIn("deploy/app.initd", line)
+        self.assertNotIn("app.py", line)
+
+    def test_no_installer_line_when_the_diff_misses_every_installer_pattern(self):
+        self.commit({"app.py": "x = 1\n"})
+        self.write(".queue/PR_BODY.md", GOOD_BODY)
+        code, out = self.run_check("--installer", "deploy/*", "--installer", "install.sh")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("rehearse", out)
+
+    def test_no_installer_line_without_the_option_even_if_an_installer_changed(self):
+        self.commit({"install.sh": "#!/bin/sh\n"})
+        self.write(".queue/PR_BODY.md", GOOD_BODY)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("rehearse", out)
+
+    def test_the_installer_line_does_not_hide_a_failure_or_change_its_exit_code(self):
+        self.commit({"install.sh": "#!/bin/sh\n"})
+        self.write(".queue/PR_BODY.md", GOOD_BODY)
+        code, out = self.run_check("--installer", "install.sh", "--require", "CHANGELOG.md")
+        self.assertEqual(code, 1)
+        self.assertIn("rehearse", out)
+        self.assertIn("CHANGELOG.md", out)
+
 
 if __name__ == "__main__":
     unittest.main()

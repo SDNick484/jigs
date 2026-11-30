@@ -107,19 +107,20 @@ On resuming (a compacted context, a new session, or the owner saying "merged"), 
 
 ```sh
 python3 <skill-dir>/scripts/prepush_check.py <path> --base <started from> --issue <N> \
-    --forbid '<pattern>' --other-lane '<pattern>' --require '<pattern>'
+    --forbid '<pattern>' --other-lane '<pattern>' --require '<pattern>' --installer '<pattern>'
 ```
 
 - `--base`: the row's "Started from" (`origin/main`, or the branch below it in the lane).
 - `--forbid`: the shared and generated files from step 0, one option per pattern (`'shared/*'`).
 - `--other-lane`: files the plan gave to a parallel lane and to no one else. Leave out every file both lanes are meant to add to. In the hand run, four parallel branches had fifteen files in common, all planned (a tool registration, a README row, a changelog bullet each); listing those would have failed all four.
 - `--require`: what step 0 says changes together with this kind of work (`CHANGELOG.md`, `'tests/*'`), where it applies to this issue.
+- `--installer`: the installer and service files from step 0 (`'deploy/*'`, `install.sh`), one option per pattern. Not a rule about the branch: when the diff touches one, the check prints a `read:` line saying to rehearse the installer before the push (`installer-rehearsal.md`). It never fails the check, because the script cannot run a container.
 
 It fails on a forbidden or out-of-lane file, a required file missing from the diff, uncommitted work, a branch with no commits, and a `PR_BODY.md` that is missing or does not open with `Closes #<N>`. On `FAIL`, resume the worker with the output; it fixes the commit and runs the gate again before you push.
 
 The check works on file names. It cannot see two lanes changing the same function in a file both may touch; that is what the lane plan in step 1c is for.
 
-A `read:` line means the PR description never uses the word for decisions, deviations or what is unverified. A repo's PR template may word those differently, so read the description and decide. For a stacked branch, also check that it says what it sits on.
+A `read:` line about the installer is the orchestrator's to act on, not the worker's: the rehearsal needs a container runtime, and workers do not run containers or touch anything outside their worktree. Otherwise a `read:` line means the PR description never uses the word for decisions, deviations or what is unverified. A repo's PR template may word those differently, so read the description and decide. For a stacked branch, also check that it says what it sits on.
 
 ## Opening the PR
 
