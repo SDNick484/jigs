@@ -179,5 +179,72 @@ class NoBranch(unittest.TestCase):
             ci_state.main([REPO, "7"], api=self.api_failing_with("gh: Not Found (HTTP 404)"))
 
 
+class SeveralApi:
+    """Pull requests by number, each with a list of check-run lists: one per read, last repeated."""
+
+    def __init__(self, prs: dict[str, list[list[dict]]]):
+        self.prs = prs
+        self.reads = {n: 0 for n in prs}
+
+    def __call__(self, *args: str):
+        path = args[0]
+        if "/pulls/" in path:
+            return {"head": {"sha": path.rsplit("/", 1)[1] * 40}}
+        if "/check-runs" in path:
+            n = path.split("/commits/")[1][0]
+            i = min(self.reads[n], len(self.prs[n]) - 1)
+            self.reads[n] += 1
+            return {"check_runs": self.prs[n][i]}
+        if "/status" in path:
+            return {"statuses": []}
+        if "/actions/runs" in path:
+            return {"workflow_runs": []}
+        raise AssertionError(path)
+
+
+class Several(unittest.TestCase):
+    def run_many(self, api, *argv):
+        out, sleeps, now = io.StringIO(), [], [0.0]
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with contextlib.redirect_stdout(out):
+            code = ci_state.main([REPO, *argv], api=api, sleep=sleep, clock=lambda: now[0])
+        return code, out.getvalue().splitlines(), sleeps
+
+    def test_one_line_each_and_check_lines_only_for_the_one_that_failed(self):
+        api = SeveralApi({"7": [[run("test")]], "8": [[run("test", conclusion="failure")]]})
+        code, lines, sleeps = self.run_many(api, "7", "8")
+        self.assertEqual(code, 1)
+        self.assertEqual([ln.split()[0] for ln in lines], ["GREEN", "FAILED", "test:"])
+        self.assertEqual(sleeps, [])
+
+    def test_wait_returns_as_soon_as_one_pending_target_finishes(self):
+        running = [run("test", status="in_progress", conclusion=None)]
+        api = SeveralApi({"7": [running, running, [run("test")]], "8": [running]})
+        code, lines, sleeps = self.run_many(api, "7", "8", "--wait", "--interval=30")
+        self.assertEqual(sleeps, [30, 30])
+        self.assertEqual([ln.split()[0] for ln in lines], ["GREEN", "PENDING", "1"])
+        self.assertEqual(code, 2)
+
+    def test_wait_does_not_sleep_when_nothing_is_pending(self):
+        code, lines, sleeps = self.run_many(SeveralApi({"7": [[run("test")]]}), "7", "--wait")
+        self.assertEqual((code, sleeps), (0, []))
+        self.assertEqual(len(lines), 1)
+
+    def test_wait_gives_up_at_the_timeout_and_says_what_is_left(self):
+        running = [run("test", status="in_progress", conclusion=None)]
+        code, lines, sleeps = self.run_many(SeveralApi({"7": [running]}), "7", "--wait", "--timeout=100", "--interval=30")
+        self.assertEqual(sleeps, [30, 30, 30])
+        self.assertEqual(code, 2)
+        self.assertIn("still PENDING", lines[-1])
+
+    def test_a_timeout_that_is_not_a_number_is_usage(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ci_state.main([REPO, "7", "--wait", "--timeout=soon"], api=SeveralApi({"7": [[run("t")]]})), 64)
+
+
 if __name__ == "__main__":
     unittest.main()

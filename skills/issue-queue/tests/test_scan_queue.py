@@ -189,5 +189,38 @@ class PullRequestBases(unittest.TestCase):
         self.assertNotIn("is opened against", out)
 
 
+class Overlaps(unittest.TestCase):
+    """A plan-built queue names its source directory and base commit in every issue."""
+
+    def queue(self, n: int = 26) -> FakeGh:
+        bodies = [f"Work in `src` from `abc1234`. Edits `mod_{i}.py`." for i in range(n)]
+        if n > 9:
+            bodies[3] += " Rests on `H-SCAN`."
+            bodies[9] += " Checks `H-SCAN`; also edits `mod_3.py`."
+        return FakeGh([prompt(i + 1, b) for i, b in enumerate(bodies)])
+
+    def test_names_in_most_issues_are_listed_once_and_left_out_of_the_pairs(self):
+        out = scan(self.queue()).split("Overlaps between issues")[1]
+        self.assertIn("src (26 of 26)", out)
+        self.assertIn("abc1234 (26 of 26)", out)
+        pairs = [ln for ln in out.splitlines() if " & " in ln]
+        self.assertEqual(pairs, ["  #4 & #10  files: mod_3.py; identifiers: H-SCAN"])
+
+    def test_json_carries_the_same_split(self):
+        data = json.loads(scan(self.queue(), "--json"))
+        self.assertEqual(data["in_most_issues"]["identifiers"], {"abc1234": 26, "src": 26})
+        self.assertEqual([o["issues"] for o in data["overlaps"]], [[4, 10]])
+
+    def test_a_small_queue_keeps_every_shared_name_in_its_pairs(self):
+        out = scan(self.queue(3))
+        self.assertNotIn("in most issues", out)
+        self.assertEqual(sum(" & " in ln for ln in out.splitlines()), 3)
+
+    def test_a_file_most_issues_edit_is_listed_with_its_count(self):
+        fake = FakeGh([prompt(i, "Adds a row to `README.md`." if i < 4 else "Edits `x.py`.") for i in range(1, 6)])
+        out = scan(fake)
+        self.assertIn("README.md (3 of 5)", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,8 @@ You are here if your tool list has an `Agent` tool (older versions name it `Task
 | Model for each tier | heavy: `opus` · standard: `sonnet` · fast: `haiku` |
 | Wait for workers | A foreground call returns when its worker finishes; a background worker sends a completion notice. Don't poll. |
 | Resume a worker | Message the same agent with the failure if your tools allow it. Otherwise dispatch a new worker on the same worktree, and tell it its earlier commits are on the branch. |
-| Wait between CI checks | 30 to 60 seconds between runs of `ci_state.py`. |
+| Wait for CI | One foreground `ci_state.py OWNER/REPO <PR> <PR> ... --wait` for every open PR. It returns on the first change or after nine minutes; run it again for the rest. Not one background watcher per PR. |
+| Ask the owner (who merges, step 1d) | `AskUserQuestion` if your tool list has it, with the two answers as options; otherwise plain text. |
 | Branch prefix | `claude/` |
 | Rules file | `CLAUDE.md` |
 

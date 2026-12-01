@@ -2,7 +2,7 @@
 
 ## First: read the ledger and check that the merge landed
 
-Read the ledger (`<clone>/.worktrees/queue-state.md`) for the stack, the branch names and the merge order, then check every PR the owner says they merged:
+Read the ledger (`<clone>/.worktrees/queue-state.md`) for the stack, the branch names and the merge order, then check every PR the owner says they merged (when the run merged it, `merge_pr.py` has already made this check and printed `MERGED`):
 
 ```sh
 python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR> [<PR> ...]     # every PR the owner says they merged
@@ -53,7 +53,23 @@ git diff --name-only --diff-filter=U            # during the rebase: which files
 git diff origin/main -- <file>                  # after: read every conflicted region
 ```
 
-Then run the full gate (not only the touched tests), and `ci_state.py` after the push.
+Then gate the branch (next section), and `ci_state.py` after the push.
+
+## Gate after a rebase
+
+A worker ran the full gate on its branch before handing it back. After a rebase the question is what the new base changed, and CI will run the whole gate on the pushed branch whatever you run here. So:
+
+| The rebase | The repo has CI | Run locally before pushing |
+|---|---|---|
+| Applied with no conflict | yes | Nothing. Push; CI on the new base is the gate, and `ci_state.py` reads it. |
+| Had conflicts you resolved | yes | The gate's static checks (lint, format, types) and the tests of every file a conflict touched. Then push. |
+| Either | no (`NO_CI`) | The full gate. Nothing else will run it. |
+
+When the gate took under about two minutes in step 1a, skip the table and run all of it every time: it costs less than one failed CI round trip.
+
+Why: this rule used to be "the full gate after every rebase", written for a suite that ran in seconds. On a repo whose suite took eight to fifteen minutes, branches were gated by the worker, rebased when the default branch moved, and gated again in full, several of them twice, for a result CI then produced a third time. The full local gate after a rebase catches nothing CI does not; what it buys is a faster answer, and only when the gate is fast.
+
+What never changes: `ci_state.py` decides green, a red CI run after a rebase is fixed on the branch, and a conflict's merged region is read as code (above) before anything is run.
 
 ## Clean up what merged
 

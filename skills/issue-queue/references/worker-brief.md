@@ -24,16 +24,24 @@ Your workspace is your worktree and nothing else:
 
 Do:
 1. Implement the issue as written; where you deviate, note why.
-2. Run the full gate. Fix until it passes. Never skip or loosen a test. If a test is skipped because a
-   tool is missing, that is not a pass: report it.
-3. Commit on your branch with the repo's commit style. Do NOT push, open a PR or touch other branches.
+2. Run the full gate in the foreground and wait for it to finish. Fix until it passes. Never skip or
+   loosen a test. If a test is skipped because a tool is missing, that is not a pass: report it.
+3. Commit on your branch with the repo's commit style, through the repo's commit hooks. If a hook
+   fails, fix what it reports; if a hook cannot run here, stop and report. A commit made with
+   --no-verify or a changed core.hooksPath has not passed the gate. Where the repo's rules ask for a
+   trailer naming the model, name the one in your own brief, not the orchestrator's.
+   Do NOT push, open a PR or touch other branches.
 4. Write the PR description to <worktree>/.queue/PR_BODY.md, following the repo's PR template or, if
    none, the issue's "Done when": What, decisions, deviations, tests, unverified. First line
    "Closes #<N>". The detail goes here, not in your reply.
 5. Reply in at most 15 lines: branch, commit SHA(s), the gate's exact summary lines (e.g. "441 passed,
    1 skipped"), the decisions a reviewer should check (one line each), and anything you could not do.
    Do not say "CI is green": you have not seen CI.
+6. Reply once, when everything above is done and nothing you started is still running. That reply
+   ends your work: no interim report, no second report when a background command finishes.
 ```
+
+Steps 2, 3 and 6 carry three lessons from one run of twenty-four workers. Workers that left a gate running in the background reported two to four times each, and every repeat cost the orchestrator a turn to learn nothing had changed. One worker committed with the repo's hooks turned off. And the shared rules named the orchestrator's model for the commit trailer, so three branches from workers on another model had to be amended and re-checked: what differs per worker goes in Part 2.
 
 The harness lines are copied in only for the harness the run is on. A rule that keeps one harness from stalling can be impossible in another: "read files with your file tools, not the shell" suits a harness that asks a person to approve shell commands, and cannot be followed in one that reads files through its shell.
 
@@ -46,6 +54,7 @@ First read the run's rules at <clone>/.worktrees/shared-rules.md, then the issue
 
 - Worktree: <clone>/.worktrees/<slug>, branch <branch>, based on <main | branch-of-#M (same lane: #M's
   commits are below yours; don't touch #M's changes)>.
+- You are running as: <the model this worker was dispatched on, as the repo's trailer wants it written>
 - Assigned by the queue (use these, not the numbers in the issue): <HARDWARE_VALIDATION step 14>
 - <anything that applies to this issue only>
 ```
@@ -83,11 +92,13 @@ Branch names: `<prefix>/<repo-short>-<slug>`, with the prefix from your harness 
 
 ## The queue ledger (`<clone>/.worktrees/queue-state.md`)
 
-A long run can lose its context to compaction or a new session while workers are out, or while it waits for the owner to merge. The ledger holds what cannot be worked out again from git and GitHub: which lane each issue is in, what it started from, which worker has it, the merge order and the numbers handed out. Write it before the first worker starts (step 1d) and update it at every dispatch, hand-back, push and merge.
+A long run can lose its context to compaction or a new session while workers are out, or while it waits for the owner to merge. The ledger holds what cannot be worked out again from git and GitHub: which lane each issue is in, what it started from, which worker has it, the merge order, the numbers handed out, who merges and how long the gate takes. Write it before the first worker starts (step 1d) and update it at every dispatch, hand-back, push and merge.
 
 ```markdown
 # Queue state for <OWNER/REPO>
 
+- Merging: <the owner merges each PR | the run merges green PRs (the owner said so at kickoff, <date>)>
+- Gate: `<the exact commands>`, took <minutes> on a clean checkout
 - Planned merge order: #<N1> → #<N2> → #<N3>
 - Numbers handed out: <slot assignments or "none">
 

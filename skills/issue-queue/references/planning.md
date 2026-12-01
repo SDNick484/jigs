@@ -41,6 +41,16 @@ Collect, per runnable issue, the append points it will touch: what the issue nam
 - Hand out numbered slots in merge order: next free checklist step, next migration number. Write them into each worker's brief so no two branches write the same "step 10".
 - A single runnable issue needs no stack, but still check its append points against open PRs and against issues that will run later (they tell the owner where the next conflict will be).
 
+## What a long run costs
+
+The orchestrator pays for every turn it takes, and each turn re-reads everything the run has put in its context so far. One run of 26 issues took 343 orchestrator turns and by the end re-read several hundred thousand tokens on each. Three habits keep that down, and all three are cheaper than a stronger or weaker model:
+
+- **Fewer turns.** One `ci_state.py ... --wait` for the batch, not a watcher per PR. Workers reply once (`worker-brief.md`). Dispatch every worker that can start in one response.
+- **Less text.** Send a gate's or an installer's output to a file under `.queue/` and print its summary line. The scripts print verdicts; don't print their JSON unless you are debugging them.
+- **A new session at a natural stop.** The ledger holds everything a new session needs. When the owner merges, the report is that stop: say in it that the next step ("merged", or "continue the issue queue") can be started in a new session. When the run merges for the owner there is no such stop; keep going.
+
+On the tier of the session itself: sorting and lanes (1b, 1c) are judgment, and a wrong lane costs a hand-merged conflict. After the plan is posted, the run is mostly scripts and their verdicts, and the standard tier is enough for it. Which model the session runs on is the owner's; if you can tell it is the heavy tier, say this in one line under the plan.
+
 ## Plan format (posted before starting)
 
 The `Model` column shows the issue's tier and, in brackets, the model your harness file gives for it on this run:
@@ -59,6 +69,7 @@ The `Model` column shows the issue's tier and, in brackets, the model your harne
 **Collisions:** <none among runnable | list of shared append points and the stack order>
 **Numbers handed out:** <HARDWARE_VALIDATION step 14 → #30 (when it runs)>
 **Merge order:** <...>
+**Who merges:** <you, each PR | the run, as CI goes green (you said so) | asking below; workers start meanwhile>
 **Starting now:** #32. <or: "Waiting for your answer on X before starting.">
 
 **Questions for you:**

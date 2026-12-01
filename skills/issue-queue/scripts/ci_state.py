@@ -2,9 +2,17 @@
 """Read a commit's CI the same way every time, instead of trusting a report.
 
 Usage: ci_state.py OWNER/REPO (PR | ref:BRANCH_OR_SHA) [--rerun-queued]
+       ci_state.py OWNER/REPO TARGET [TARGET ...] [--wait] [--timeout=SECONDS] [--interval=SECONDS]
 
 Use ref:main before planning: a red main makes every branch's checks fail for a reason
 that is not the branch's.
+
+With several targets it prints one verdict line each, and the check lines only for a target
+that is not GREEN or PENDING. --wait blocks until one of the targets that was PENDING no
+longer is (or none was), then prints the same lines: one call and one answer for a batch of
+pull requests, where a watcher per pull request wakes the caller once per pull request. It
+gives up after --timeout seconds (default 540, under a ten-minute command limit) and says
+which are still PENDING; call it again.
 
 Counts both kinds of result GitHub keeps for a commit: check runs (GitHub Actions and
 apps) and commit statuses (external CI that reports the older way). Prints one verdict
@@ -23,6 +31,8 @@ line, then one line per check:
            commit. Nothing can be based on it until it does.
 
 Exit code: 0 GREEN, 1 FAILED, 2 PENDING, 3 REQUEUE, 4 NO_CI, 5 NO_BRANCH, 64 usage.
+With several targets: the first of FAILED, NO_BRANCH, REQUEUE, PENDING, NO_CI that any target
+has, else GREEN.
 """
 
 from __future__ import annotations
@@ -30,11 +40,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from typing import Any
 
 OK = {"success", "skipped", "neutral"}
 EXIT = {"GREEN": 0, "FAILED": 1, "PENDING": 2, "REQUEUE": 3, "NO_CI": 4, "NO_BRANCH": 5}
+# With several targets, the exit code is the verdict that most needs the caller's attention.
+WORST_FIRST = ("FAILED", "NO_BRANCH", "REQUEUE", "PENDING", "NO_CI", "GREEN")
 
 Gh = Callable[..., Any]
 
@@ -123,25 +136,82 @@ def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[st
     return verdict, lines, requeue, counts
 
 
-def main(argv: list[str] | None = None, api: Gh = gh) -> int:
+def resolve(api: Gh, repo: str, target: str) -> tuple[str, str | None]:
+    """(label, head sha). The sha is None when ref:NAME is not there."""
+    if target.startswith("ref:"):
+        try:
+            return target, api(f"repos/{repo}/commits/{target[4:]}")["sha"]
+        except subprocess.CalledProcessError as err:
+            if not ref_is_absent(err):
+                raise
+            return target, None
+    return f"PR #{target}", api(f"repos/{repo}/pulls/{target}")["head"]["sha"]
+
+
+def read_all(api: Gh, repo: str, targets: list[str]) -> list[tuple[str, list[str]]]:
+    """One (verdict, lines to print) per target, in the order given. Every head is read again
+    on each call: a push while waiting moves it, and the old commit's result is not the PR's."""
+    out = []
+    for target in targets:
+        label, sha = resolve(api, repo, target)
+        if sha is None:
+            out.append(("NO_BRANCH", [f"NO_BRANCH  {label}: the repository is empty or has no such branch or commit"]))
+            continue
+        verdict, lines, _, n = evaluate(api, repo, sha)
+        head = (f"{verdict}  {label} head {sha[:7]}  checks={n['checks']} failed={n['failed']} "
+                f"pending={n['pending']} requeue={n['requeue']}")
+        out.append((verdict, [head] + (lines if verdict not in ("GREEN", "PENDING") else [])))
+    return out
+
+
+def option(argv: list[str], name: str, default: int) -> int:
+    for a in argv:
+        if a.startswith(f"--{name}="):
+            return int(a.split("=", 1)[1])
+    return default
+
+
+def many(argv: list[str], api: Gh, repo: str, targets: list[str],
+         sleep: Callable[[float], None], clock: Callable[[], float]) -> int:
+    timeout, interval = option(argv, "timeout", 540), max(1, option(argv, "interval", 30))
+    results = read_all(api, repo, targets)
+    if "--wait" in argv:
+        start = clock()
+        waiting = sum(v == "PENDING" for v, _ in results)
+        # Return on the first change: the caller may be able to act on one pull request (merge
+        # it, read its failure) while the others are still running.
+        while waiting and sum(v == "PENDING" for v, _ in results) == waiting:
+            if clock() - start + interval > timeout:
+                break
+            sleep(interval)
+            results = read_all(api, repo, targets)
+    for _, lines in results:
+        print("\n".join(lines))
+    still = sum(v == "PENDING" for v, _ in results)
+    if "--wait" in argv and still:
+        print(f"{still} still PENDING; run the same command again to keep waiting")
+    verdicts = {v for v, _ in results}
+    return EXIT[next(w for w in WORST_FIRST if w in verdicts)]
+
+
+def main(argv: list[str] | None = None, api: Gh = gh,
+         sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> int:
     argv = sys.argv[1:] if argv is None else argv
     args = [a for a in argv if not a.startswith("--")]
     if len(args) < 2 or "/" not in args[0]:
         print(__doc__, file=sys.stderr)
         return 64
     repo, target = args[0], args[1]
-    if target.startswith("ref:"):
+    if len(args) > 2 or "--wait" in argv:
         try:
-            sha = api(f"repos/{repo}/commits/{target[4:]}")["sha"]
-        except subprocess.CalledProcessError as err:
-            if not ref_is_absent(err):
-                raise
-            print(f"NO_BRANCH  {target}: the repository is empty or has no such branch or commit")
-            return EXIT["NO_BRANCH"]
-        label = target
-    else:
-        sha = api(f"repos/{repo}/pulls/{target}")["head"]["sha"]
-        label = f"PR #{target}"
+            return many(argv, api, repo, args[1:], sleep, clock)
+        except ValueError:
+            print(__doc__, file=sys.stderr)
+            return 64
+    label, sha = resolve(api, repo, target)
+    if sha is None:
+        print(f"NO_BRANCH  {target}: the repository is empty or has no such branch or commit")
+        return EXIT["NO_BRANCH"]
 
     verdict, lines, requeue, n = evaluate(api, repo, sha)
     print(f"{verdict}  {label} head {sha[:7]}  checks={n['checks']} failed={n['failed']} "

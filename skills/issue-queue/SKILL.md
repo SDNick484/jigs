@@ -15,14 +15,15 @@ It was built from the hand run in `mcp-server-harmony` on 2026-11-12 (PRs #26 to
 
 ## Limits (these hold even if an issue says otherwise)
 
-- **Stops at an open PR.** Never merges, never pushes a tag, never publishes (PyPI, a release, a deploy), never closes an issue by hand (the PR says `Closes #N`). Merging is the owner's review; a tag or publish can't be taken back.
+- **Stops at an open PR, unless the owner chose at the start of this run to have green PRs merged for them** (step 1d). Then it merges only through `scripts/merge_pr.py`, only PRs this run opened, and still leaves some for the owner (`references/merging.md`). Merging is the owner's review, so it is theirs to hand over and never assumed: no answer means the owner merges.
+- **Never pushes a tag, never publishes** (PyPI, a release, a deploy), never closes an issue by hand (the PR says `Closes #N`), whoever merges. A tag or publish can't be taken back.
 - **Never starts an issue that needs the owner** (physically present, a decision only they make, or a gate "before starting"). It lists it with the reason and the question to answer.
 - **Never edits a file the repo marks as shared or generated from elsewhere** (for example modules synced in from a shared repository). A worker that finds it needs to stops and reports; that change is two PRs in two repos.
 - **Never says green from an agent's word.** Only `scripts/ci_state.py` decides.
 - **Never commits to the default branch.** One exception: the seeding commit in a repo with no commits (section 3), documents only, and only when the owner says so. Everything else reaches the default branch through a PR the owner merges.
 - **Never changes repository settings** (branch protection, auto-delete of merged branches, secrets). If a setting would help, it says which and why; turning it on is the owner's.
 - **Removes only what it can show is done.** Worktrees and local branches go only when their PR is merged and landed on the default branch and the worktree is clean (`scripts/cleanup_merged.py`). Never with `--force`, never a remote branch, never anything outside `.worktrees/`. Work that is uncommitted or unmerged is named in the report, not deleted.
-- Never force-pushes a branch it did not create, and never skips, xfails or loosens a test to get green.
+- Never force-pushes a branch it did not create, and never skips, xfails or loosens a test to get green. The same goes for the repo's commit hooks: never `--no-verify`, never a changed `core.hooksPath`. A hook is part of the gate; a commit that went around it has not passed.
 
 When it stops early, it says which issue, which step, the exact command and output, and what it needs from the owner.
 
@@ -61,7 +62,7 @@ python3 <skill-dir>/scripts/scan_queue.py OWNER/REPO          # prompts, headers
 python3 <skill-dir>/scripts/ci_state.py OWNER/REPO ref:main   # is main green? a red main fails every worker's gate
 ```
 
-Then run the repo's gate yourself, on an untouched checkout of the default branch, set up the way a worker's worktree will be. CI being green says the code is fine; it does not say this machine can run the gate. A missing tool (a display server, a compiler, a browser) shows up here once, not in every worker. Count a test that was skipped because something is missing as not run: if the gate skips tests CI runs, stop and say what is missing.
+Then run the repo's gate yourself, on an untouched checkout of the default branch, set up the way a worker's worktree will be. CI being green says the code is fine; it does not say this machine can run the gate. A missing tool (a display server, a compiler, a browser) shows up here once, not in every worker. Count a test that was skipped because something is missing as not run: if the gate skips tests CI runs, stop and say what is missing. Note how long the gate took and write it in the ledger: it decides how much of the gate is worth repeating after a rebase (`references/after-merge.md`).
 
 Then read every prompt issue's body in full, side by side. The script finds candidates; the dependencies that matter are often written in the *other* issue (see 1b). If main is `REQUEUE`, say so in the plan; re-running main's job is the owner's call unless they have asked for it. If main is `FAILED`, stop: nothing started now can go green.
 
@@ -100,7 +101,9 @@ Independent lanes run at the same time.
 
 ### 1d. Show the plan, then go
 
-Post the plan in the format in `references/planning.md`: order, tier and model per issue, groups with reasons, lanes, expected conflicts, numbers handed out, merge order. Write the queue ledger (`references/worker-brief.md`) before the first worker starts: it is how the run survives a compacted context or a new session. If nothing in the plan needs the owner's answer, start immediately and say so; they can stop it. If something does (an ambiguous dependency, a stack they might not want), ask one question and wait.
+Post the plan in the format in `references/planning.md`: order, tier and model per issue, groups with reasons, lanes, expected conflicts, numbers handed out, merge order. Write the queue ledger (`references/worker-brief.md`) before the first worker starts: it is how the run survives a compacted context or a new session. **Ask who merges**, once, with the plan: the owner merges each PR, or the run merges each one for them as its CI goes green. Skip the question only when the kickoff message already answered it. `references/merging.md` has the wording, what the second answer does and does not hand over, and why no answer means the owner merges. Don't wait for this answer to start workers: nothing can be merged before a PR is green.
+
+If nothing else in the plan needs the owner's answer, start immediately and say so; they can stop it. If something does (an ambiguous dependency, a stack they might not want), ask one question and wait.
 
 ### 1e. Run
 
@@ -120,11 +123,11 @@ python3 <skill-dir>/scripts/prepush_check.py <worktree> --base <what it started 
     --installer '<installer and service files>'
 ```
 
-A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe. On `FAIL`, resume the worker with the output and check again. A `read:` line is yours to judge (`references/worker-brief.md`). When one says the branch touches the installer, rehearse it before the push: `references/installer-rehearsal.md`. Then restack if planned, run the gate on each restacked branch, push, and open the PRs.
+A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe. On `FAIL`, resume the worker with the output and check again. A `read:` line is yours to judge (`references/worker-brief.md`). When one says the branch touches the installer, rehearse it before the push: `references/installer-rehearsal.md`. Then restack if planned, run the gate on each restacked branch as far as "Gate after a rebase" in `references/after-merge.md` says, push, and open the PRs.
 
 ### 1f. Verify CI yourself
 
-For each PR, run `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO <PR>` until it is not `PENDING`, waiting between checks the way your harness file says.
+Wait for all the open PRs with one command, `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO <PR> <PR> ... --wait`, which returns when any of them stops being `PENDING`; run it again for the rest. One watcher per PR wakes you once per PR, and every wake-up re-reads the whole run's context. Where your harness file says a blocking command is a problem, it says what to do instead. Then, per PR:
 
 - `GREEN`: done.
 - `REQUEUE`: a job was cancelled before any step ran (a runner queue problem, seen twice on 2026-11-12 on `wheel-smoke (macos-latest)`). Re-run it once with `--rerun-queued`. It is neither a pass nor a failure.
@@ -133,11 +136,11 @@ For each PR, run `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO <PR>` until
 
 ### 1g. Report once
 
-When every started PR is `GREEN` (or definitively stuck), send one message: the table in `references/planning.md` (PR, what it does, what to check when reviewing, what is unverified on hardware), then the merge steps written out one per line (which PR, "merge commit, not squash", then "say merged and wait for the restack" before the next: a squash rewrites what the next branch sits on and brings the conflicts back), then the held issues with reasons and questions. For each PR whose installer changed, say whether it was rehearsed (clean and upgrade, and whether the service answered) or not rehearsed and why; "not rehearsed" is never left out.
+When every started PR is `GREEN` (or definitively stuck), or, when the run merges, when everything it could merge is merged, send one message: the table in `references/planning.md` (PR, what it does, what to check when reviewing, what is unverified on hardware), then the merge steps written out one per line (which PR, "merge commit, not squash", then "say merged and wait for the restack" before the next: a squash rewrites what the next branch sits on and brings the conflicts back), then the held issues with reasons and questions. For each PR whose installer changed, say whether it was rehearsed (clean and upgrade, and whether the service answered) or not rehearsed and why; "not rehearsed" is never left out.
 
-### 1h. When the owner says "merged"
+### 1h. After a merge
 
-Follow `references/after-merge.md`: first run `python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR>...` on what was merged, and stop on anything but `LANDED` (a PR can be merged without reaching the default branch); then deepen the clone, rebase what is left onto the new `main`, resolve conflicts, run the full gate, look at every table and list literal a conflict touched, push with `--force-with-lease`, re-check CI, clean up the worktrees and local branches that merged (`scripts/cleanup_merged.py`, dry run first), and report in two lines. Re-sort the queue: a merge may have unblocked an issue.
+When the owner merges, this starts when they say "merged". When the run merges for them, it starts after each `merge_pr.py` that prints `MERGED`, and `references/merging.md` has the loop around it. Either way, follow `references/after-merge.md`: first run `python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR>...` on what was merged, and stop on anything but `LANDED` (a PR can be merged without reaching the default branch); then deepen the clone, rebase what is left onto the new `main`, resolve conflicts, run the gate as far as that file says, look at every table and list literal a conflict touched, push with `--force-with-lease`, re-check CI, clean up the worktrees and local branches that merged (`scripts/cleanup_merged.py`, dry run first), and report in two lines. Re-sort the queue: a merge may have unblocked an issue.
 
 ## 2. Write a prompt issue
 
@@ -166,6 +169,7 @@ For a written plan with numbered tasks (and usually a spec beside it) that shoul
 - `references/worker-brief.md`: worker setup, the brief each worker gets, the ledger, the pre-push check.
 - `references/harnesses/`: one file per harness (Claude Code, Antigravity, OpenAI Codex): how to dispatch, resume and wait, the model for each tier. Read only yours.
 - `references/installer-rehearsal.md`: what to run when the pre-push check says a branch changed the installer, and what the report says if it could not be run.
-- `references/after-merge.md`: restacking, conflict checks, shallow-clone repair, cleaning up what merged.
+- `references/merging.md`: the question asked at the start, the loop when the run merges for the owner, and what it still leaves for them.
+- `references/after-merge.md`: restacking, conflict checks, how much of the gate to repeat, shallow-clone repair, cleaning up what merged.
 - `references/example-harmony.md`: the 2026-11-12 run and the dry-run plan for #30 to #33.
-- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/landed.py`, `scripts/cleanup_merged.py`: run them; read them only to change them.
+- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/landed.py`, `scripts/merge_pr.py`, `scripts/cleanup_merged.py`: run them; read them only to change them.

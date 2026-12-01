@@ -38,12 +38,15 @@ Do:
    repository (the comment, the docs) as it is. Do not round it to sound like the others.
 4. Anything else you notice (a stale comment in a file you may not edit, a bug, a better fix that
    is a code change) goes in your reply, not in the diff. This change stays this change.
-5. Run the full gate. Fix until it passes. Never skip or loosen a test.
+5. Run the full gate in the foreground and wait for it. Fix until it passes. Never skip or loosen a
+   test, and never commit around a hook (--no-verify, a changed core.hooksPath): a hook is part of
+   the gate.
 6. Commit on <branch>: subject exactly "<the sweep's subject>", body per the commit format,
    one line per element with its answer. Do NOT push, open a PR or touch other branches.
 7. Write the PR description to <path outside the repository or ignored by it>.
 8. Reply with: commit SHA, the gate's exact summary line, each element's answer, your working
    for the derived part, what else you noticed, and anything you could not do. Do not say "CI is green": you have not seen CI.
+   Reply once, when nothing you started is still running; that reply ends your work.
 ```
 
 ## Preparing a checkout

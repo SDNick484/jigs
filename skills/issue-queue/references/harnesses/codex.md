@@ -8,7 +8,8 @@ You are here if your tool list has `spawn_agent`. That tool exists only when Cod
 | Model for each tier | Choose `model` from your current spawn allowlist, never from a name written in a skill or an issue, and always set `reasoning_effort` with it: heavy `"high"`, standard `"medium"`, fast `"low"` (on the smallest model the allowlist offers). Setting `model` alone resets the effort to that model's default. |
 | Wait for workers | While you have work of your own, don't wait: a finished worker's answer arrives with your next turn. When idle, `wait_agent` with `timeout_ms` of 300000 to 600000. It wakes as soon as a worker reports, so shorter timeouts only add calls. |
 | Resume a worker | `followup_task` to the worker's agent id with the failure and what to do. |
-| Wait between CI checks | 30 to 60 seconds between runs of `ci_state.py`. |
+| Wait for CI | One `ci_state.py OWNER/REPO <PR> <PR> ... --wait` for every open PR. It returns on the first change or after nine minutes; run it again for the rest. If your command timeout is shorter, pass `--timeout=<seconds under it>`. |
+| Ask the owner (who merges, step 1d) | Plain text, with the plan. |
 | Branch prefix | `codex/` |
 | Rules file | `AGENTS.md` |
 
