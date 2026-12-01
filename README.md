@@ -96,12 +96,19 @@ Three requests, in order. Each stops and shows you something before it changes a
    Work the issue queue in OWNER/REPO.
    ```
 
-   It posts a plan and starts. The **Lanes** line says what runs at the same time and what waits
-   for what; the table says what is held and why. It ends with one report: each pull request,
-   what to check when reviewing it, and the merge order.
+   It posts a plan, asks who merges, and starts. The **Lanes** line says what runs at the same
+   time and what waits for what; the table says what is held and why. It ends with one report:
+   each pull request, what to check when reviewing it, and the merge order.
 
 3. **Merge, then say "merged".** It rebases what is left, re-reads CI and starts anything the
    merge unblocked. Use merge commits for stacked pull requests, not squash.
+
+   If you answered "merge them for me" in step 2, this step is the run's: it merges each pull
+   request when its CI is green, in the planned order, with a merge commit, and carries on with
+   what that unblocks. It still leaves you the ones a person should decide (a required review,
+   an installer change it could not rehearse, a check that failed and then passed), and it never
+   tags, publishes or deploys. To skip the question, say it up front: "Work the issue queue in
+   OWNER/REPO and merge as CI passes."
 
 ### issue-queue in Antigravity: approvals
 

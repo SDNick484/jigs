@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Merge one pull request for the owner, only when everything that makes it safe is true.
+
+Usage: merge_pr.py OWNER/REPO PR --head BRANCH [--apply]
+
+For a run where the owner chose, at the start, to have green pull requests merged for them.
+Without --apply it changes nothing and says what it would do. It refuses, and leaves the pull
+request to the owner, unless all of these hold, checked in this order:
+
+  - the pull request is open, is not a draft, and its head branch is BRANCH (the branch the
+    run's ledger has for it: the run merges what it opened and nothing else)
+  - it is opened against the default branch (anything else merges into another branch and
+    stops there)
+  - GitHub does not report a conflict with the default branch
+  - ci_state.py says GREEN for its head commit. Not PENDING, not REQUEUE, and not NO_CI: with
+    no CI there is nothing but an agent's word, and the owner merges on that, not the run
+
+Then it merges with a merge commit, naming the head commit it read CI for, so GitHub refuses if
+the branch moved in between. A merge commit and never a squash: a squash rewrites what the
+branches stacked above it sit on. If GitHub refuses (branch protection, a required review, a
+merge method the repository does not allow), that is the answer: it never retries another way
+and never uses an administrator override. Last, it checks the merge is on the default branch.
+
+Prints one line: MERGED, WOULD_MERGE or REFUSED, with the reason.
+Exit code: 0 MERGED or WOULD_MERGE, 1 REFUSED, 64 usage.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_state  # noqa: E402  (the copy beside this file)
+import landed  # noqa: E402
+
+Gh = Callable[..., Any]
+
+
+def refusal(api: Gh, repo: str, number: str, head: str) -> tuple[str | None, str]:
+    """(why not, head sha). The reason is None when the pull request may be merged."""
+    pr = api(f"repos/{repo}/pulls/{number}")
+    sha = pr["head"]["sha"]
+    default = api(f"repos/{repo}")["default_branch"]
+    if pr.get("merged"):
+        return "already merged", sha
+    if pr["state"] != "open":
+        return "closed", sha
+    if pr.get("draft"):
+        return "a draft", sha
+    if pr["head"]["ref"] != head:
+        return f"its head branch is {pr['head']['ref']}, not {head}: not the branch this run has for it", sha
+    if pr["base"]["ref"] != default:
+        return f"opened against {pr['base']['ref']}, not {default}", sha
+    if pr.get("mergeable") is False:
+        return f"conflicts with {default}", sha
+    verdict = ci_state.evaluate(api, repo, sha)[0]
+    if verdict != "GREEN":
+        return f"CI is {verdict} on {sha[:7]}", sha
+    return None, sha
+
+
+def main(argv: list[str], api: Gh = ci_state.gh) -> int:
+    args = [a for a in argv if not a.startswith("--")]
+    if "--head" not in argv or len(args) != 3 or "/" not in args[0] or not args[1].isdigit():
+        print(__doc__)
+        return 64
+    repo, number, head = args  # --head's value is the third plain argument
+    if argv[argv.index("--head") + 1 : argv.index("--head") + 2] != [head]:
+        print(__doc__)
+        return 64
+
+    why, sha = refusal(api, repo, number, head)
+    if why:
+        print(f"REFUSED      #{number}  {why}. The owner merges this one.")
+        return 1
+    if "--apply" not in argv:
+        print(f"WOULD_MERGE  #{number}  {head} at {sha[:7]}, merge commit (run again with --apply)")
+        return 0
+    try:
+        api("-X", "PUT", f"repos/{repo}/pulls/{number}/merge", "-f", "merge_method=merge", "-f", f"sha={sha}")
+    except subprocess.CalledProcessError as err:
+        said = (err.stderr or "").strip().splitlines()[-1:] or ["no reason given"]
+        print(f"REFUSED      #{number}  GitHub would not merge it: {said[0]}. The owner merges this one.")
+        return 1
+    word, detail = landed.verdict(api, repo, api(f"repos/{repo}")["default_branch"], number)
+    if word != "LANDED":
+        print(f"REFUSED      #{number}  merged but {word}: {detail}. Stop merging and tell the owner.")
+        return 1
+    print(f"MERGED       #{number}  {head} at {sha[:7]}, {detail}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

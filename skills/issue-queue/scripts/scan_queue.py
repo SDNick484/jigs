@@ -13,7 +13,9 @@ Reads (REST only; GraphQL is blocked in some sessions):
 Prints, per prompt issue: the suggested model and its tier, the header lines if present
 (Runs after / Builds on / Needs the owner / Reserves), every #N it mentions with that item's
 state, prose sentences that look like an owner gate or a publish step, and the
-files and numbered steps it says it will touch. Then the overlaps between issues.
+files and numbered steps it says it will touch. Then the overlaps between issues, one line per
+pair. A file or identifier that most issues name is listed once above the pairs and left out of
+them: it tells no pair apart, and in a queue of 26 issues two such names printed 325 pairs.
 
 It decides nothing. The hints are deliberately loose: a planner reads every
 body in full and makes the call; this only makes sure nothing is missed and the
@@ -150,6 +152,19 @@ def sentences_matching(body: str, pattern: re.Pattern[str]) -> list[str]:
     return [p.strip()[:200] for p in parts if pattern.search(p)]
 
 
+def most_issues(rows: list[dict], key: str) -> dict[str, int]:
+    """Names that more than half of the issues carry, with the count, when there are four or
+    more issues. A name nearly every issue has (a source directory, the commit a plan was
+    written against) pairs every issue with every other and says nothing about any pair."""
+    if len(rows) < 4:
+        return {}
+    counts: dict[str, int] = {}
+    for r in rows:
+        for name in r[key]:
+            counts[name] = counts.get(name, 0) + 1
+    return {name: n for name, n in sorted(counts.items()) if n * 2 > len(rows)}
+
+
 def main() -> int:
     if len(sys.argv) < 2 or "/" not in sys.argv[1]:
         print(__doc__, file=sys.stderr)
@@ -233,13 +248,15 @@ def main() -> int:
             }
         )
 
+    shared_files, shared_ids = most_issues(rows, "files"), most_issues(rows, "identifiers")
+
     # Pairwise overlaps in files and numbered steps: where parallel branches would collide.
     overlaps = []
     for a in range(len(rows)):
         for b in range(a + 1, len(rows)):
             fa, fb = set(rows[a]["files"]), set(rows[b]["files"])
-            common = sorted(fa & fb)
-            ids = sorted(set(rows[a]["identifiers"]) & set(rows[b]["identifiers"]))
+            common = sorted((fa & fb) - set(shared_files))
+            ids = sorted((set(rows[a]["identifiers"]) & set(rows[b]["identifiers"])) - set(shared_ids))
             if common or ids:
                 overlaps.append(
                     {"issues": [rows[a]["number"], rows[b]["number"]], "files": common, "identifiers": ids}
@@ -248,6 +265,7 @@ def main() -> int:
     if as_json:
         print(json.dumps({"repo": repo, "default_branch": {"name": branch, "exists": branch_exists},
                  "prs_off_default_branch": off_default, "prompts": rows,
+                 "in_most_issues": {"files": shared_files, "identifiers": shared_ids},
                  "overlaps": overlaps}, indent=2))
         return 0
 
@@ -284,10 +302,17 @@ def main() -> int:
     # "if fixit is missing ... the fix-a-device issue needs rethinking" never cite
     # each other by number, but both name `H-FIXIT`.
     print("Overlaps between issues (files: merge conflicts; identifiers: possible dependency):")
+    if shared_files or shared_ids:
+        # Not a link between any two issues, but a file here is a spot every branch may edit:
+        # plan it once (an append point, or the same code) instead of pair by pair.
+        print("  in most issues, left out of the pairs below:")
+        for name, count in {**shared_files, **shared_ids}.items():
+            print(f"    {name} ({count} of {len(rows)})")
     for o in overlaps:
-        print(f"  #{o['issues'][0]} & #{o['issues'][1]}")
-        print(f"    files: {', '.join(o['files']) or '-'}")
-        print(f"    identifiers: {', '.join(o['identifiers']) or '-'}")
+        parts = [f"files: {', '.join(o['files'])}"] if o["files"] else []
+        if o["identifiers"]:
+            parts.append(f"identifiers: {', '.join(o['identifiers'])}")
+        print(f"  #{o['issues'][0]} & #{o['issues'][1]}  {'; '.join(parts)}")
     if not overlaps:
         print("  none")
     return 0

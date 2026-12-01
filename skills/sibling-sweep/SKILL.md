@@ -98,7 +98,7 @@ For each TODO or PARTIAL repository: a fresh branch from its up-to-date default 
 
 ## 7. Verify CI yourself
 
-For each PR, `python3 scripts/ci_state.py OWNER/REPO <PR>` until it is not `PENDING`.
+For each PR, `python3 scripts/ci_state.py OWNER/REPO <PR>` until it is not `PENDING`. Add `--wait` and the command blocks until that PR's CI has finished (or nine minutes pass; run it again), which is one call per repository and not one per look.
 
 - `GREEN`: done.
 - `REQUEUE`: a job was cancelled before any step ran. Re-run once with `--rerun-queued`; it is neither a pass nor a failure.
