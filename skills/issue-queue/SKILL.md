@@ -97,7 +97,7 @@ A shared spot is an append point only when each addition is its own line. A para
 
 Independent lanes run at the same time.
 
-**Every PR is opened against the default branch**, whatever branch its work started from. A PR whose base is another PR's branch merges into that branch and stops there, and GitHub still shows it as merged. Stacking is about what a branch contains, never about where its PR points. The cost: each PR's diff shows the commits of the PRs below it until they merge. Say in the PR's first line what it sits on and that a reviewer reads only the last commits.
+**Every PR is opened against the default branch**, whatever branch its work started from. A PR whose base is another PR's branch merges into that branch and stops there, and GitHub still shows it as merged. Stacking is about what a branch contains, never about where its PR points. So the base is never typed: `scripts/open_pr.py` opens every PR and reads the default branch itself (step 1e), and `scripts/landed.py --opened` reads every PR's base back before the report (step 1g). The cost: each PR's diff shows the commits of the PRs below it until they merge. Say in the PR's first line what it sits on and that a reviewer reads only the last commits.
 
 ### 1d. Show the plan, then go
 
@@ -123,7 +123,13 @@ python3 <skill-dir>/scripts/prepush_check.py <worktree> --base <what it started 
     --installer '<installer and service files>'
 ```
 
-A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe. On `FAIL`, resume the worker with the output and check again. A `read:` line is yours to judge (`references/worker-brief.md`). When one says the branch touches the installer, rehearse it before the push: `references/installer-rehearsal.md`. Then restack if planned, run the gate on each restacked branch as far as "Gate after a rebase" in `references/after-merge.md` says, push, and open the PRs.
+A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe. On `FAIL`, resume the worker with the output and check again. A `read:` line is yours to judge (`references/worker-brief.md`). When one says the branch touches the installer, rehearse it before the push: `references/installer-rehearsal.md`. Then restack if planned, run the gate on each restacked branch as far as "Gate after a rebase" in `references/after-merge.md` says, push, and open each PR with the one command that has no option for the base:
+
+```sh
+python3 <skill-dir>/scripts/open_pr.py OWNER/REPO --head <branch> --title '<title>' --body-file <worktree>/.queue/PR_BODY.md
+```
+
+It asks the repository for its default branch and opens the PR against that, also for a branch that was started from another PR's branch. Never open one with `gh pr create` or the API by hand: a hand-typed base is how a stacked PR ends up pointing at the branch below it (`references/worker-brief.md`, "Opening the PR").
 
 ### 1f. Verify CI yourself
 
@@ -135,6 +141,14 @@ Wait for all the open PRs with one command, `python3 <skill-dir>/scripts/ci_stat
 - `FAILED`: read the log, fix on the branch (or resume the worker with the failure log), run the gate, push, check again. After a fix on a stacked branch, the branches above it need restacking.
 
 ### 1g. Report once
+
+First, read where every PR of the run points, in one call:
+
+```sh
+python3 <skill-dir>/scripts/landed.py OWNER/REPO --opened <every PR this run opened>
+```
+
+`OPEN` (or `LANDED`, when the run merges) is the answer to report on. `RETARGETED` means a PR was opened against another branch and has just been moved to the default branch: its checks ran against the old base, so read `ci_state.py` for it again, look for a conflict with the default branch, correct any sentence in its description that names the old base, and say in the report that it was moved. Anything else (a `WRONG_BASE` GitHub would not move, `NOT_ON_DEFAULT`, `CLOSED`) goes in the report's first line with the script's own words, and "every PR targets the default branch" is not written. This runs however the PRs were opened and whatever the ledger says: the report's merge steps are only true if every base is the default branch, and a wrong one found now costs one command, while one found after the owner has merged costs a repair PR.
 
 When every started PR is `GREEN` (or definitively stuck), or, when the run merges, when everything it could merge is merged, send one message: the table in `references/planning.md` (PR, what it does, what to check when reviewing, what is unverified on hardware), then the merge steps written out one per line (which PR, "merge commit, not squash", then "say merged and wait for the restack" before the next: a squash rewrites what the next branch sits on and brings the conflicts back), then the held issues with reasons and questions. For each PR whose installer changed, say whether it was rehearsed (clean and upgrade, and whether the service answered) or not rehearsed and why; "not rehearsed" is never left out.
 
@@ -172,4 +186,4 @@ For a written plan with numbered tasks (and usually a spec beside it) that shoul
 - `references/merging.md`: the question asked at the start, the loop when the run merges for the owner, and what it still leaves for them.
 - `references/after-merge.md`: restacking, conflict checks, how much of the gate to repeat, shallow-clone repair, cleaning up what merged.
 - `references/example-harmony.md`: the 2026-11-12 run and the dry-run plan for #30 to #33.
-- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/landed.py`, `scripts/merge_pr.py`, `scripts/cleanup_merged.py`: run them; read them only to change them.
+- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/open_pr.py`, `scripts/landed.py`, `scripts/merge_pr.py`, `scripts/cleanup_merged.py`: run them; read them only to change them.

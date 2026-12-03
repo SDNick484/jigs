@@ -85,7 +85,7 @@ All N PRs are open with CI green.
 |---|---|---|---|
 | #34 | ... | the decision taken on X (and why) | ... or "nothing: no hub behaviour" |
 
-**To merge** (every PR targets `main`):
+**To merge** (every PR targets `main`; `landed.py --opened` read each one back <or: "#35 was opened against `<branch>` and I moved it to `main`">):
 1. Merge #34 with a merge commit (not squash).
 2. Reply "merged". I check it landed on `main`, rebase #35 onto it and re-read CI.
 3. Merge #35 the same way.
