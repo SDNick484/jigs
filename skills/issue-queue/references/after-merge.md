@@ -8,7 +8,7 @@ Read the ledger (`<clone>/.worktrees/queue-state.md`) for the stack, the branch 
 python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR> [<PR> ...]     # every PR the owner says they merged
 ```
 
-Go on only when every line says `LANDED`. `NOT_ON_DEFAULT` means the PR was merged into another PR's branch: GitHub shows "merged" and the default branch has none of it. Say which PR, and offer the repair: find the branch that holds the merged work (`git branch -r --contains <merge commit>`) and open a PR from it into the default branch. When the merges are spread over several branches, one PR per branch, lowest in the stack first. `WRONG_BASE` on a PR that is still open is the same mistake before it happens: retarget it with `gh api -X PATCH repos/OWNER/REPO/pulls/<N> -f base=<default branch>` and tell the owner.
+Go on only when every line says `LANDED`. `NOT_ON_DEFAULT` means the PR was merged into another PR's branch: GitHub shows "merged" and the default branch has none of it. Say which PR, and offer the repair: find the branch that holds the merged work (`git branch -r --contains <merge commit>`) and open a PR from it into the default branch. When the merges are spread over several branches, one PR per branch, lowest in the stack first. `WRONG_BASE` on a PR that is still open is the same mistake before it happens: if this run opened it, retarget it with `landed.py OWNER/REPO --opened <N>` (it moves the PR and reads the base back), read its CI again, and tell the owner. Step 1g runs the same check before the report, so seeing this here means a PR was opened or moved since.
 
 One run merged a stack of PRs into each other this way before anyone noticed. This check makes it one command to see.
 

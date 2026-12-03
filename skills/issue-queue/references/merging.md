@@ -51,4 +51,4 @@ Never, whoever merges: a tag, a publish, a deploy, closing an issue by hand, a r
 
 ## The report when the run merged
 
-One message at the end, the table from `planning.md` with a first column saying `merged` or `open: <reason>`, then the default branch's CI verdict from `ci_state.py`, the issues still held, and the cleanup line. "Check when reviewing" still matters: the owner reads it after the fact, and it is the only review those PRs get.
+One message at the end, after `landed.py --opened` on every PR of the run (step 1g): the table from `planning.md` with a first column saying `merged` or `open: <reason>`, then the default branch's CI verdict from `ci_state.py`, the issues still held, and the cleanup line. "Check when reviewing" still matters: the owner reads it after the fact, and it is the only review those PRs get.

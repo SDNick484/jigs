@@ -135,11 +135,15 @@ A `read:` line about the installer is the orchestrator's to act on, not the work
 
 ## Opening the PR
 
-Always against the default branch, also for a branch that was started from another PR's branch:
+Always against the default branch, also for a branch that was started from another PR's branch, and always with the script, which has no option for the base:
 
 ```sh
-gh api repos/<OWNER/REPO>/pulls -f head=<branch> -f base=<default branch> -f title=... -F body=@<path>/.queue/PR_BODY.md
+python3 <skill-dir>/scripts/open_pr.py <OWNER/REPO> --head <branch> --title '<title>' --body-file <path>/.queue/PR_BODY.md
 ```
+
+It reads the default branch from the repository, opens the PR against it, reads the base back from GitHub and prints `OPENED #N <branch> against <default branch>`. If the branch already has an open PR it prints `EXISTS` and opens nothing; one that points at another branch is moved to the default branch first, and the line says what it was against. `REFUSED` gives GitHub's reason. Not `gh pr create --base ...` and not the API by hand: when the base is typed, the branch a stacked branch started from is the name at hand, and it is the wrong one.
+
+Why a script for one API call: on 2026-12-02 a session opened five PRs for five issues that changed the same lines, the first against the default branch and each of the other four against the branch below it, each base typed by hand. The descriptions said GitHub would move each PR to the default branch as the one below merged. The repository did not delete merged branches, so nothing moved: all five showed as merged, and the default branch had the first one only. It took a sixth PR to bring the other four in. The same check runs once more before the report (`landed.py --opened`, step 1g), because a PR can also be opened or retargeted outside this script.
 
 A PR whose base is another PR's branch is merged into that branch, not into the default one. GitHub moves such a PR to the default branch only if the branch below it is deleted when it merges, which depends on a repository setting (delete branches on merge) that many repositories leave off. The skill does not rely on it and does not change it; if the owner turns it on, merged branches are tidied away and nothing else here changes.
 
