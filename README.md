@@ -19,6 +19,26 @@ One directory per skill. Each is self-contained and works without the rest of th
 
 ## Install
 
+### Claude Code: as a plugin
+
+This repo is a Claude Code plugin and its own marketplace, so every skill here installs in one
+step (Claude Code 2.1.275 or later):
+
+```
+/plugin install jigs --marketplace SDNick484/jigs
+```
+
+On an older version, `/plugin marketplace add SDNick484/jigs` and then `/plugin install jigs@jigs`.
+The skills load as `jigs:issue-queue`, `jigs:deploy-check` and so on. The plugin has no version
+number: an install follows the commits on `main`. A marketplace you add yourself does not update
+on its own until you turn that on under `/plugin`, Marketplaces; `/plugin marketplace update jigs`
+takes the changes by hand.
+
+A plugin reaches Claude Code only. A skill saved to a Claude account, or installed in another
+harness, is a separate copy and is updated the way it was installed.
+
+### Any harness: one skill at a time
+
 With Node.js and git, from the project you want the skill in:
 
 ```sh

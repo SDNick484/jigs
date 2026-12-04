@@ -1,0 +1,14 @@
+{
+  "name": "jigs",
+  "description": "The jigs skills as one Claude Code plugin.",
+  "owner": {
+    "name": "SDNick484"
+  },
+  "plugins": [
+    {
+      "name": "jigs",
+      "source": "./",
+      "description": "Agent Skills for recurring engineering work: issue-queue, sibling-sweep, hardware-run, and deploy-check."
+    }
+  ]
+}

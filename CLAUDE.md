@@ -11,6 +11,10 @@ a procedure that was first done by hand several times, with the lessons that wer
   `description` that says when to use it), plus optional `references/` for detail the main file
   links to and `scripts/` for steps that must run the same way every time. A skill's tests live in
   `skills/<name>/tests/`.
+- `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`: the repo as one Claude Code
+  plugin, listed by its own marketplace. Neither carries a `version`, so an install follows the
+  commits on `main`; don't add one. `tests/test_plugin_manifest.py` checks them, and
+  `claude plugin validate .` is the fuller check where Claude Code is installed.
 - `.github/scripts/privacy_scan.py` and `tests/test_privacy_scan.py`: the public-repo scan, copied
   from `mcp-server-steam-backlog` at `c6a969b`. One difference: the `PRIVATE_NETS` line carries a
   `privacy-scan: allow` mark, because this repo's denylist matched the scanner's own list of
