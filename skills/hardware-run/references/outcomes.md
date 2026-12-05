@@ -12,6 +12,7 @@ The claim as written was seen to hold.
 
 - Read the claim's text again before deciding. A claim often has several clauses ("answers 200, cancels the screensaver, and starts the game a moment later"); each needs its own observation or its own "not covered" in the note.
 - "Accepted" is not "happened". A reply of ok, or no error, confirms a claim about the reply. A claim about the effect needs someone to have seen the effect.
+- A second source that agrees is worth what its path is worth. The device's own web interface usually asks the device the same way the server does, so agreement confirms a claim about what the device *reports* (a field's name, a code's meaning, a count as the device gives it). A claim about what is *so* (a unit is offline, a client is on that band) needs a source that does not ask the device: the person, or another machine's own view.
 - A claim about what is on the wire (a frame's shape, the absence of a reply) needs a log of the wire. Seeing the right effect on screen does not confirm it.
 
 ### Verified, after correcting the claim
@@ -67,7 +68,7 @@ A note is read months later by someone deciding whether to trust the code on a d
 
 1. **When and on what**: the date, the device (model), its firmware or software version. Keep this in one shared description per run that every note of the run cites, so the facts of the run are stated once.
 2. **How it was driven**: through the server from a model session, by the repo's command line, by hand on the device; from which kind of host.
-3. **What was seen, and who saw it**: measured values where there are any (2.4 s, 400 ms, the reply text), and "the person at the screen confirmed" or "a second tool reading the device agreed".
+3. **What was seen, and who saw it**: measured values where there are any (2.4 s, 400 ms, the reply text), and "the person at the screen confirmed" or "a second tool reading the device agreed", or "read from the device's admin page by browser", with whether that source asks the device the same way the server does.
 4. **Limits**: which device it was *not* tried on, which variant was skipped, what stayed inconsistent.
 
 Do not put addresses, account names or credentials in a note. Whether device and room names may appear is the repo's rule; in a public repo, check before writing them.
