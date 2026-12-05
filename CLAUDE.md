@@ -16,7 +16,8 @@ a procedure that was first done by hand several times, with the lessons that wer
   commits on `main`; don't add one. `tests/test_plugin_manifest.py` checks them, and
   `claude plugin validate .` is the fuller check where Claude Code is installed.
 - `.github/scripts/privacy_scan.py` and `tests/test_privacy_scan.py`: the public-repo scan, copied
-  from `mcp-server-steam-backlog` at `c6a969b`. One difference: the `PRIVATE_NETS` line carries a
+  from `mcp-server-steam-backlog` at `c6a969b`, and the test again after that repo gave it its own
+  git environment (blob `464c040`). One difference: the `PRIVATE_NETS` line carries a
   `privacy-scan: allow` mark, because this repo's denylist matched the scanner's own list of
   private ranges. Change anything else there (or in `steam-backlog-triage`, where it started) and
   copy it again, keeping that mark; don't edit it here.
