@@ -13,6 +13,7 @@ Running a step is the short part. This skill is for the part that is easy to get
 
 - **Nothing is marked verified that nobody observed.** A command the device accepted is not an effect somebody saw. If the person was not looking, or the only evidence is the tool's own "ok", the step is not confirmed.
 - **No device command outside the step in hand**, and none at all in a rehearsal or a replay of a past run (use the repo's simulator or dry run there). Say what you are about to send before sending anything that changes the device's state. Why: the device is in someone's room, and a stray command there is not a failed test, it is a television turning off.
+- **In the device's own web interface, read only.** Navigate and read; never Apply, Save, a switch, a typed field or a sign-in. A browser makes changing the device one click, and that click is still the person's (`references/web-interface.md`).
 - **Never the physical or irreversible items**: unplugging, rebooting, resetting, re-pairing, anything that edits the device's own configuration. Those are the person's hands; you wait and record.
 - **No capture is committed while `scripts/scan_capture.py` reports a "must fix"**, and none is edited by hand to make it pass.
 - **Checklist steps are never renumbered or removed.** Other things point at them by number (a diagnostic command, an issue, a previous run's notes).
@@ -28,6 +29,7 @@ Read the repo's `CLAUDE.md`, the checklist's own preamble and its "recording a r
 - where the registry and the checklist are, and the status words the registry uses;
 - how a step is run (the repo's own command for calling a tool, its dry-run switch, its simulator);
 - how captures are taken and scrubbed, and where they go;
+- whether the device has a web interface of its own, what the repo says about using it, and whether your tools can open a page in a browser;
 - which files state verification status (README table, status paragraphs, a protocol document, a changelog);
 - the full check the repo's CI runs, and which files are shared and must not be edited;
 - how the repo records a run: one commit per step or one per run, where observations are written.
@@ -43,6 +45,7 @@ python3 scripts/assumption_map.py --root REPO --steps 10-13
 It prints each chosen step with the assumptions it confirms and their status now, the unchecked assumptions *outside* those steps, and any the checklist has no step for. Tell the person, before starting:
 
 - the steps, in checklist order, and what each needs from them (to watch a screen, to press a real button, to open the vendor's app, a device that must be on);
+- which readings you can take yourself from the device's web interface, if your tools can read a page: offer that before handing over a list of things to read out (`references/web-interface.md`);
 - which items you can't do (the limits above) and will wait for;
 - what will stay unchecked whatever happens today, so the run isn't later read as covering it.
 
@@ -53,7 +56,7 @@ Branch from the default branch before the first edit. If the person only wants t
 For each step: read it in full, do what it says through the repo's own command, and get three things before moving on.
 
 1. **What was sent and what came back**, exactly (keep the output).
-2. **What was observed, and by whom.** Three kinds of evidence, strongest first: the person saw it; a second, independent source reported it (another tool that reads the same device); only this server's own reply. Write down which. Ask a plain question for each expectation in the step ("did the screen show the number as typed?") and wait for the answer.
+2. **What was observed, and by whom.** Three kinds of evidence, strongest first: the person saw it; a second source reported it (another tool that reads the same device, or the device's own web interface); only this server's own reply. Write down which, and for a second source whether it asks the device the same way the server does: if it does, it confirms the server's reading and not the device's word. Ask a plain question for each expectation in the step ("did the screen show the number as typed?") and wait for the answer.
 3. **What was not done**, item by item, including the checks the step lists and nobody ran.
 
 If something surprising happens, stop sending. Record what was seen, try to reproduce it only with the person's agreement, and write "seen once, not explained" when that is the truth. An unexplained event is a finding, not a bug in the code and not a contradiction, until it is reproduced.
@@ -118,4 +121,5 @@ then: code that changed and why; what is still unchecked and what would finish i
 - `references/outcomes.md`: verified, corrected, contradicted, partial, not run; how to write a note.
 - `references/files-that-change.md`: every place a result is stated, and the ones that get forgotten.
 - `references/captures.md`: taking, scanning and committing captures; what to do with a finding.
+- `references/web-interface.md`: reading the device's own admin page in a browser: what it proves, what you never click, how to read it, what is recorded.
 - `scripts/assumption_map.py`, `scripts/scan_capture.py`: run them (`--help` for options); read them only to change them. Standard library only.
