@@ -34,6 +34,27 @@ number: an install follows the commits on `main`. A marketplace you add yourself
 on its own until you turn that on under `/plugin`, Marketplaces; `/plugin marketplace update jigs`
 takes the changes by hand.
 
+The plugin also carries a guard for `issue-queue` (`hooks/guard.py`), a hook that reads each shell
+command before it runs. A skill's rules are text a worker can still get wrong; the guard refuses
+the command instead. It needs `python3` on the `PATH`.
+
+| When | Command | What happens |
+|---|---|---|
+| Always | A pull request opened with a base that is not the default branch (`gh pr create --base`, or the API with `base=`) | You are asked to approve it |
+| During a queue run | Opening a pull request by hand (`open_pr.py` does it) | Refused |
+| During a queue run | Merging one by hand (`merge_pr.py` does it) | Refused |
+| During a queue run | `--no-verify`, or a changed `core.hooksPath` | Refused |
+| During a queue run | A commit on the default branch, or a push to it | Refused |
+| During a queue run | Pushing a tag, or `gh release create` | Refused |
+
+A run is recognised by what it leaves on disk: a `.queue/` folder in the checkout, or in a
+worktree under its `.worktrees/`. So a checkout with worktrees left over from an old run still
+counts as one; `cleanup_merged.py` removes them. The first row holds in every repository, with or
+without a run, because a pull request opened against another pull request's branch merges into
+that branch and stops there. The guard reads the command as text. It is not a sandbox: it stops
+the honest mistake, and misses a command it cannot see (one built by `eval`, or made by a
+script). To turn it off, start Claude Code with `JIGS_GUARD=off` in the environment.
+
 A plugin reaches Claude Code only. A skill saved to a Claude account, or installed in another
 harness, is a separate copy and is updated the way it was installed.
 

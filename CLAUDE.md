@@ -15,6 +15,11 @@ a procedure that was first done by hand several times, with the lessons that wer
   plugin, listed by its own marketplace. Neither carries a `version`, so an install follows the
   commits on `main`; don't add one. `tests/test_plugin_manifest.py` checks them, and
   `claude plugin validate .` is the fuller check where Claude Code is installed.
+- `hooks/hooks.json` and `hooks/guard.py`: the plugin's one hook, which refuses the shell commands
+  `issue-queue`'s rules say a run never makes. It enforces those rules; it does not replace them,
+  since a harness without the plugin has only the text. A rule added to the guard is one the skill
+  already states, and `tests/test_guard.py` gets a case for it. The guard allows the call when it
+  cannot decide: keep it that way.
 - `.github/scripts/privacy_scan.py` and `tests/test_privacy_scan.py`: the public-repo scan, copied
   from `mcp-server-steam-backlog` at `c6a969b`. One difference: the `PRIVATE_NETS` line carries a
   `privacy-scan: allow` mark, because this repo's denylist matched the scanner's own list of

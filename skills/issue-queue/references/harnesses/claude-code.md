@@ -13,4 +13,4 @@ You are here if your tool list has an `Agent` tool (older versions name it `Task
 | Branch prefix | `claude/` |
 | Rules file | `CLAUDE.md` |
 
-**Add to the shared rules:** nothing.
+**Add to the shared rules:** when the skill is installed as the `jigs` plugin, a guard reads every shell command of a run, the workers' too, and refuses the ones the skill's rules forbid: a pull request opened or merged by hand, `--no-verify` or a changed `core.hooksPath`, a commit on or a push to the default branch, a pushed tag or a release. A refusal that starts `jigs guard:` is the rule, not an obstacle. Do what it says; never reword the command to get it past, and put the refusal in the report if the work cannot go on without the command. The guard is not there in every install, so the rules hold without it.
