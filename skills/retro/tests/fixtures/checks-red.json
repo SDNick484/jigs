@@ -1,0 +1,34 @@
+{
+  "check-runs": {
+    "total_count": 2,
+    "check_runs": [
+      {
+        "id": 3,
+        "name": "tests",
+        "status": "completed",
+        "conclusion": "failure",
+        "html_url": "https://github.com/OWNER/REPO/actions/runs/3"
+      },
+      {
+        "id": 4,
+        "name": "privacy",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/OWNER/REPO/actions/runs/4"
+      }
+    ]
+  },
+  "actions/runs": {
+    "total_count": 1,
+    "workflow_runs": [
+      {
+        "id": 1,
+        "status": "completed"
+      }
+    ]
+  },
+  "status": {
+    "state": "success",
+    "statuses": []
+  }
+}

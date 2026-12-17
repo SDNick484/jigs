@@ -1,0 +1,27 @@
+{
+  "check-runs": {
+    "total_count": 1,
+    "check_runs": [
+      {
+        "id": 5,
+        "name": "tests",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/OWNER/REPO/actions/runs/5"
+      }
+    ]
+  },
+  "actions/runs": {
+    "total_count": 1,
+    "workflow_runs": [
+      {
+        "id": 1,
+        "status": "completed"
+      }
+    ]
+  },
+  "status": {
+    "state": "success",
+    "statuses": []
+  }
+}
