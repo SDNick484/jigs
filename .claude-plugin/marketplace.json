@@ -8,7 +8,7 @@
     {
       "name": "jigs",
       "source": "./",
-      "description": "Agent Skills for recurring engineering work: issue-queue, sibling-sweep, hardware-run, and deploy-check."
+      "description": "Agent Skills for recurring engineering work: issue-queue, sibling-sweep, hardware-run, release-prep, and deploy-check."
     }
   ]
 }
