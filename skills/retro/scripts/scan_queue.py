@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Collect the facts the queue plan is built from, the same way every run.
+
+Usage: scan_queue.py OWNER/REPO [--json]
+
+Reads (REST only; GraphQL is blocked in some sessions):
+  - open issues whose title starts with "Prompt:"
+  - open pull requests, to find issues already being worked ("Closes #N")
+  - the state of every issue or PR a prompt mentions
+  - whether the default branch exists (a new repository has none until its first commit),
+    and whether each document a prompt cites by path is on it
+  - the repository's "Automatically delete head branches" setting (`delete_branch_on_merge`):
+    with it on, GitHub moves a pull request to the default branch when the branch it pointed at
+    is deleted on merge. Printed as on, off, or unknown (GitHub shows it only to a token
+    that can administer the repository)
+
+Prints, per prompt issue: the suggested model and its tier, the header lines if present
+(Runs after / Builds on / Needs the owner / Reserves), every #N it mentions with that item's
+state, prose sentences that look like an owner gate or a publish step, and the
+files and numbered steps it says it will touch. Then the overlaps between issues, one line per
+pair. A file or identifier that most issues name is listed once above the pairs and left out of
+them: it tells no pair apart, and in a queue of 26 issues two such names printed 325 pairs.
+
+It decides nothing. The hints are deliberately loose: a planner reads every
+body in full and makes the call; this only makes sure nothing is missed and the
+same facts are gathered each time.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+
+HEADER = {
+    "model": re.compile(r"\*\*Suggested model:\*\*\s*(.+)", re.I),
+    "runs_after": re.compile(r"\*\*Runs after:\*\*\s*(.+)", re.I),
+    "builds_on": re.compile(r"\*\*Builds on:\*\*\s*(.+)", re.I),
+    "needs_owner": re.compile(r"\*\*Needs the owner:\*\*\s*(.+)", re.I),
+    "reserves": re.compile(r"\*\*Reserves:\*\*\s*(.+)", re.I),
+}
+
+# The suggested model is a capability tier. An issue outlives the session that wrote it and
+# may be run from another harness, so the tier is what carries over; a model name written by
+# an older issue (or by habit) is read as its tier. Fast is tested first: "Flash-Lite" and
+# "mini (low)" would otherwise match a larger model's name.
+TIERS = (
+    ("fast", re.compile(r"\b(fast|haiku|flash[-_ ]?lite|mini|nano|low)\b", re.I)),
+    ("heavy", re.compile(r"\b(heavy|opus|pro|high)\b", re.I)),
+    ("standard", re.compile(r"\b(standard|sonnet|flash|medium)\b", re.I)),
+)
+
+# "Automatically delete head branches", as the plan needs it (references/planning.md).
+AUTO_DELETE = {
+    True: "on",
+    False: "off. If this run stacks, suggest turning it on in the plan; it is the owner's setting, not the run's",
+    None: "unknown (this token is not shown the setting)",
+}
+
+
+def tier_of(model_line: str | None) -> str | None:
+    """heavy, standard or fast, from the first model the line names; None when unrecognised."""
+    if not model_line:
+        return None
+    # "<model>. <reason>" and "<model> or <alternative>": keep the model, drop the rest.
+    first = re.split(r"\.(?:\s|$)|\bor\b", model_line, maxsplit=1)[0]
+    for tier, pattern in TIERS:
+        if pattern.search(first):
+            return tier
+    return None
+
+
+# Phrases that mean "a person has to act or decide". Plain "owner" is not enough:
+# issue #30 in mcp-server-harmony says "the owner's hubs" and "the owner also runs
+# webOS" without needing the owner at all.
+OWNER_GATE = re.compile(
+    r"(needs the owner|owner at home|owner (is )?(physically )?present|ask the owner|"
+    r"check with the owner|bring back to the owner|decisions to bring back|"
+    r"wait for what (he|she|they) reports?|only the owner|the owner's (go-ahead|ok|call))",
+    re.I,
+)
+PUBLISH = re.compile(
+    r"(pypi|npm publish|push(ing)? the tag|annotated tag|release\.yml|publishes|"
+    r"announce|deploy to production)",
+    re.I,
+)
+ISSUE_REF = re.compile(r"(?<![\w/])#(\d+)\b")
+FILE_REF = re.compile(r"`?([\w./-]+\.(?:py|md|toml|ya?ml|jsonl|json|sh|txt)\b)`?")
+STEP_REF = re.compile(r"\bsteps?\s+\*{0,2}(\d+)(?:\s*(?:to|-|–)\s*(\d+))?", re.I)
+IDENT = re.compile(r"`([A-Za-z_][\w.-]{2,})`")
+# Branch names every issue mentions; they link nothing.
+COMMON = {"main", "master", "develop", "HEAD"}
+# A Markdown file named with its directory ("docs/plans/core.md") is usually something the
+# worker is told to read: a spec or a plan. If it is not on the default branch, no worker
+# can read it. It can also be a document the issue will create, so this is a hint.
+CITED_DOC = re.compile(r"(?<![\w./-])((?:[\w.-]+/)+[\w.-]+\.md)\b")
+DOC_WORDS = re.compile(r"\b(README|CHANGELOG|CLAUDE\.md|AGENTS\.md|GEMINI\.md|HARDWARE_VALIDATION|CONTRIBUTING)\b")
+
+
+def parse_pages(out: str) -> object:
+    """Decode `gh api --paginate` output: one JSON document per page, written back to back.
+
+    A single object comes back as itself; several arrays (one per page) as one list. The pages
+    are decoded one at a time. Joining them by rewriting "][" in the raw text also rewrote any
+    issue body that contained those characters, such as a Markdown link next to a checkbox.
+    """
+    decoder = json.JSONDecoder()
+    docs = []
+    pos = 0
+    while pos < len(out):
+        if out[pos].isspace():
+            pos += 1
+            continue
+        doc, pos = decoder.raw_decode(out, pos)
+        docs.append(doc)
+    if len(docs) == 1:
+        return docs[0]
+    merged: list[object] = []
+    for doc in docs:
+        if not isinstance(doc, list):
+            raise ValueError("paginated output mixes arrays and objects")
+        merged.extend(doc)
+    return merged
+
+
+def gh(path: str) -> object:
+    out = subprocess.run(
+        ["gh", "api", "--paginate", path], check=True, capture_output=True, text=True
+    ).stdout
+    return parse_pages(out)
+
+
+def is_absent(err: subprocess.CalledProcessError) -> bool:
+    """GitHub said "not there" (404, or 409 for an empty repository), as opposed to failing."""
+    return any(f"HTTP {code}" in (err.stderr or "") for code in (404, 409))
+
+
+def default_branch(repo: str) -> tuple[str, bool, bool | None]:
+    """(name, exists, delete branches on merge). A repository with no commits has a default
+    branch name and no branch. The setting is None when the token is not shown it."""
+    info = gh(f"repos/{repo}")
+    name, auto_delete = info["default_branch"], info.get("delete_branch_on_merge")
+    try:
+        gh(f"repos/{repo}/branches/{name}")
+    except subprocess.CalledProcessError as err:
+        if is_absent(err):
+            return name, False, auto_delete
+        raise
+    return name, True, auto_delete
+
+
+def on_branch(repo: str, branch: str, path: str) -> bool:
+    try:
+        gh(f"repos/{repo}/contents/{path}?ref={branch}")
+    except subprocess.CalledProcessError as err:
+        if is_absent(err):
+            return False
+        raise
+    return True
+
+
+def sentences_matching(body: str, pattern: re.Pattern[str]) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+|\n+", body)
+    return [p.strip()[:200] for p in parts if pattern.search(p)]
+
+
+def most_issues(rows: list[dict], key: str) -> dict[str, int]:
+    """Names that more than half of the issues carry, with the count, when there are four or
+    more issues. A name nearly every issue has (a source directory, the commit a plan was
+    written against) pairs every issue with every other and says nothing about any pair."""
+    if len(rows) < 4:
+        return {}
+    counts: dict[str, int] = {}
+    for r in rows:
+        for name in r[key]:
+            counts[name] = counts.get(name, 0) + 1
+    return {name: n for name, n in sorted(counts.items()) if n * 2 > len(rows)}
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or "/" not in sys.argv[1]:
+        print(__doc__, file=sys.stderr)
+        return 2
+    repo = sys.argv[1]
+    as_json = "--json" in sys.argv
+
+    issues = [
+        i
+        for i in gh(f"repos/{repo}/issues?state=open&per_page=100")
+        if "pull_request" not in i and i["title"].lower().startswith("prompt:")
+    ]
+    open_prs = gh(f"repos/{repo}/pulls?state=open&per_page=100")
+    in_progress: dict[int, list[int]] = {}
+    for pr in open_prs:
+        for n in re.findall(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", pr["body"] or "", re.I):
+            in_progress.setdefault(int(n), []).append(pr["number"])
+
+    branch, branch_exists, auto_delete = default_branch(repo)
+    # A pull request opened against another pull request's branch merges into that branch,
+    # not into the default one, and still shows as merged.
+    off_default = [
+        {"number": pr["number"], "base": pr["base"]["ref"]}
+        for pr in open_prs
+        if pr.get("base", {}).get("ref") not in (None, branch)
+    ]
+    doc_cache: dict[str, bool] = {}
+
+    def doc_missing(path: str) -> bool:
+        if path not in doc_cache:
+            doc_cache[path] = branch_exists and on_branch(repo, branch, path)
+        return not doc_cache[path]
+
+    state_cache: dict[int, str] = {}
+
+    def state_of(n: int) -> str:
+        if n not in state_cache:
+            try:
+                item = gh(f"repos/{repo}/issues/{n}")
+            except subprocess.CalledProcessError:
+                state_cache[n] = "unknown"
+                return state_cache[n]
+            kind = "PR" if "pull_request" in item else "issue"
+            st = item["state"]
+            if kind == "PR" and item["pull_request"].get("merged_at"):
+                st = "merged"
+            state_cache[n] = f"{kind} {st}"
+        return state_cache[n]
+
+    rows = []
+    for i in sorted(issues, key=lambda x: x["number"]):
+        body = i["body"] or ""
+        header = {}
+        for key, rx in HEADER.items():
+            m = rx.search(body)
+            header[key] = m.group(1).strip() if m else None
+        refs = sorted({int(n) for n in ISSUE_REF.findall(body)} - {i["number"]})
+        steps = set()
+        for a, b in STEP_REF.findall(body):
+            lo, hi = int(a), int(b or a)
+            steps.update(range(lo, hi + 1) if hi - lo < 20 else [lo, hi])
+        rows.append(
+            {
+                "number": i["number"],
+                "title": i["title"],
+                "labels": [lb["name"] for lb in i["labels"]],
+                "header": header,
+                "tier": tier_of(header["model"]),
+                "docs_not_on_default_branch": sorted(d for d in set(CITED_DOC.findall(body)) if doc_missing(d)),
+                "has_contract_header": header["runs_after"] is not None
+                and header["needs_owner"] is not None,
+                "open_pr": in_progress.get(i["number"], []),
+                "mentions": {f"#{n}": state_of(n) for n in refs},
+                "owner_gate_hints": sentences_matching(body, OWNER_GATE),
+                "publish_hints": sentences_matching(body, PUBLISH),
+                "files": sorted(set(FILE_REF.findall(body)) | set(DOC_WORDS.findall(body))),
+                "steps_mentioned": sorted(steps),
+                "identifiers": sorted(
+                    {t for t in IDENT.findall(body) if not FILE_REF.fullmatch(t) and t not in COMMON}
+                ),
+            }
+        )
+
+    shared_files, shared_ids = most_issues(rows, "files"), most_issues(rows, "identifiers")
+
+    # Pairwise overlaps in files and numbered steps: where parallel branches would collide.
+    overlaps = []
+    for a in range(len(rows)):
+        for b in range(a + 1, len(rows)):
+            fa, fb = set(rows[a]["files"]), set(rows[b]["files"])
+            common = sorted((fa & fb) - set(shared_files))
+            ids = sorted((set(rows[a]["identifiers"]) & set(rows[b]["identifiers"])) - set(shared_ids))
+            if common or ids:
+                overlaps.append(
+                    {"issues": [rows[a]["number"], rows[b]["number"]], "files": common, "identifiers": ids}
+                )
+
+    if as_json:
+        print(json.dumps({"repo": repo, "default_branch": {"name": branch, "exists": branch_exists},
+                 "delete_branch_on_merge": auto_delete,
+                 "prs_off_default_branch": off_default, "prompts": rows,
+                 "in_most_issues": {"files": shared_files, "identifiers": shared_ids},
+                 "overlaps": overlaps}, indent=2))
+        return 0
+
+    print(f"{repo}: {len(rows)} open prompt issue(s), {len(open_prs)} open PR(s)")
+    if branch_exists:
+        print(f"default branch: {branch}")
+    else:
+        print(f"default branch: none ({branch} has no commits). No worker can branch from it or read "
+              "a file on it: seed the repository before planning.")
+    print(f"delete branches on merge: {AUTO_DELETE[auto_delete]}\n")
+    for o in off_default:
+        print(f"!! PR #{o['number']} is opened against {o['base']}, not {branch}: merging it will not "
+              f"reach {branch}. Retarget it before it is merged.\n")
+    for r in rows:
+        print(f"#{r['number']} {r['title']}")
+        print(f"  labels: {', '.join(r['labels']) or '-'}")
+        for k, v in r["header"].items():
+            print(f"  {k}: {v or '(not stated)'}")
+        print(f"  tier: {r['tier'] or 'unknown (read the reason and choose; say so in the plan)'}")
+        if not r["has_contract_header"]:
+            print("  !! no Runs after / Needs the owner header: plan from the prose, read it in full")
+        if r["docs_not_on_default_branch"]:
+            print(f"  !! cited but not on {branch}: {', '.join(r['docs_not_on_default_branch'])}"
+                  " (a spec the worker must read, or a file this issue creates?)")
+        if r["open_pr"]:
+            print(f"  !! already has open PR(s): {r['open_pr']}")
+        print(f"  mentions: {r['mentions'] or '-'}")
+        for s in r["owner_gate_hints"]:
+            print(f"  owner? {s}")
+        for s in r["publish_hints"]:
+            print(f"  publish? {s}")
+        print(f"  files: {', '.join(r['files']) or '-'}")
+        print(f"  steps mentioned: {r['steps_mentioned'] or '-'}\n")
+    # Shared identifiers are how a dependency hides: #30 "rests on H-FIXIT" and #31
+    # "if fixit is missing ... the fix-a-device issue needs rethinking" never cite
+    # each other by number, but both name `H-FIXIT`.
+    print("Overlaps between issues (files: merge conflicts; identifiers: possible dependency):")
+    if shared_files or shared_ids:
+        # Not a link between any two issues, but a file here is a spot every branch may edit:
+        # plan it once (an append point, or the same code) instead of pair by pair.
+        print("  in most issues, left out of the pairs below:")
+        for name, count in {**shared_files, **shared_ids}.items():
+            print(f"    {name} ({count} of {len(rows)})")
+    for o in overlaps:
+        parts = [f"files: {', '.join(o['files'])}"] if o["files"] else []
+        if o["identifiers"]:
+            parts.append(f"identifiers: {', '.join(o['identifiers'])}")
+        print(f"  #{o['issues'][0]} & #{o['issues'][1]}  {'; '.join(parts)}")
+    if not overlaps:
+        print("  none")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

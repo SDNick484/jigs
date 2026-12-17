@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""The GitHub part of the retro report's first section: what is waiting on the owner.
+
+Usage: waiting.py OWNER/REPO [OWNER/REPO ...] [--json]
+
+Read-only (REST only; GraphQL is blocked in some sessions). For each repository it reads the
+open pull requests and the open issues, and prints, oldest first:
+
+  PR     a pull request that is not a draft and whose CI is GREEN as ci_state.py decides it (the
+         same script issue-queue and sibling-sweep carry, so "green" has one definition). It
+         waits for the owner to review and merge it.
+  ISSUE  an open issue whose "**Needs the owner:**" line says something other than no. An issue
+         with no such line is listed only when its prose looks like an owner gate (scan_queue.py's
+         pattern), marked "(prose hint)": a hint is a question for the reader, not a finding.
+
+Each line carries its age (days since it was opened) and a rough size: "desk" is minutes at a
+desk, "away" needs the owner to be somewhere (at a device, at home). The size is a guess from
+the words used (a phone, a car, a device, "at home"); read the item before quoting it.
+
+Pull requests that are not counted are listed after, with the reason: draft, FAILED, PENDING,
+REQUEUE or NO_CI. A red or draft pull request is the author's to move, not the owner's.
+A pull request opened by a bot (a dependency update) is marked "(bot)": the same kind of item,
+usually seconds of work, and worth grouping when there are many.
+A repository that cannot be read prints UNREADABLE with the reason and makes the exit code 5:
+a missing repository is not an empty one.
+
+Nothing is written to GitHub. Exit code: 0 every repository was read, 5 at least one was not,
+64 usage.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ci_state  # noqa: E402  (a copy of issue-queue's, byte for byte: one definition of green)
+import scan_queue  # noqa: E402  (a copy of issue-queue's: its reading of "Needs the owner")
+
+Api = Callable[..., Any]
+
+# "Needs the owner: no" and its spellings mean there is no gate.
+NO_GATE = re.compile(r"^\W*(no|none|nothing|n/a)\b", re.I)
+# Words that mean the owner has to be somewhere, not only at a desk.
+AWAY = re.compile(
+    r"\b(at home|physically|in person|hardware|device|phone|car|laptop|desktop|glasses|nas|router|"
+    r"on the host|connected)\b",
+    re.I,
+)
+
+
+def gh(*args: str) -> Any:
+    """`gh api`, paginated, decoded page by page (several arrays come back as one list)."""
+    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+    return scan_queue.parse_pages(out) if out.strip() else {}
+
+
+def listing(api: Api, path: str) -> list[dict[str, Any]]:
+    got = api("--paginate", path)
+    return got if isinstance(got, list) else []
+
+
+def age_days(stamp: str, now: datetime) -> int:
+    opened = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return max(0, (now - opened).days)
+
+
+def size_of(text: str) -> str:
+    return "away" if AWAY.search(text or "") else "desk"
+
+
+def gate_of(body: str) -> tuple[str, bool] | None:
+    """(what the gate says, whether it came from the header line), or None when there is no gate."""
+    m = scan_queue.HEADER["needs_owner"].search(body)
+    if m:
+        value = m.group(1).strip()
+        return None if NO_GATE.match(value) else (value, True)
+    hints = scan_queue.sentences_matching(body, scan_queue.OWNER_GATE)
+    return (hints[0], False) if hints else None
+
+
+def read_repo(api: Api, repo: str, now: datetime) -> dict[str, list[dict[str, Any]]]:
+    waiting: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    default = api(f"repos/{repo}")["default_branch"]
+    for pr in listing(api, f"repos/{repo}/pulls?state=open&per_page=100"):
+        row = {
+            "repo": repo,
+            "kind": "PR",
+            "number": pr["number"],
+            "title": pr["title"],
+            "age_days": age_days(pr["created_at"], now),
+            "url": pr.get("html_url", ""),
+            "bot": (pr.get("user") or {}).get("type") == "Bot",
+        }
+        if pr.get("draft"):
+            skipped.append({**row, "reason": "draft"})
+            continue
+        verdict = ci_state.evaluate(api, repo, pr["head"]["sha"])[0]
+        if verdict != "GREEN":
+            skipped.append({**row, "reason": verdict})
+            continue
+        base = pr.get("base", {}).get("ref")
+        note = f"base is {base}, not {default}: merging it will not reach {default}" if base not in (None, default) else ""
+        waiting.append({**row, "size": "desk", "note": note})
+    for issue in listing(api, f"repos/{repo}/issues?state=open&per_page=100"):
+        if "pull_request" in issue:
+            continue
+        gate = gate_of(issue.get("body") or "")
+        if gate is None:
+            continue
+        text, from_header = gate
+        waiting.append(
+            {
+                "repo": repo,
+                "kind": "ISSUE",
+                "number": issue["number"],
+                "title": issue["title"],
+                "age_days": age_days(issue["created_at"], now),
+                "url": issue.get("html_url", ""),
+                "gate": text[:160],
+                "hint": not from_header,
+                "size": size_of(text),
+                "note": "",
+            }
+        )
+    return {"waiting": waiting, "skipped": skipped}
+
+
+def line(row: dict[str, Any]) -> str:
+    what = f"{row['repo']}#{row['number']}"
+    tail = f"  {row['gate']}" if row["kind"] == "ISSUE" else ""
+    hint = " (prose hint)" if row.get("hint") else " (bot)" if row.get("bot") else ""
+    kind = "PR   " if row["kind"] == "PR" else "ISSUE"
+    out = f"{kind}  {what}  {row['age_days']}d  {row['size']}{hint}  {row['title']}{tail}"
+    return out + (f"\n       !! {row['note']}" if row.get("note") else "")
+
+
+def main(argv: list[str] | None = None, api: Api = gh, now: datetime | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    repos = [a for a in argv if not a.startswith("--")]
+    if not repos or any("/" not in r for r in repos):
+        print(__doc__, file=sys.stderr)
+        return 64
+    now = now or datetime.now(timezone.utc)
+    waiting: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    unreadable: list[tuple[str, str]] = []
+    for repo in repos:
+        try:
+            got = read_repo(api, repo, now)
+        except subprocess.CalledProcessError as err:
+            lines = (err.stderr or "").strip().splitlines()
+            unreadable.append((repo, lines[-1] if lines else "gh failed"))
+            continue
+        waiting += got["waiting"]
+        skipped += got["skipped"]
+    waiting.sort(key=lambda r: (-r["age_days"], r["repo"], r["number"]))
+
+    if "--json" in argv:
+        print(json.dumps({"waiting": waiting, "not_counted": skipped,
+                          "unreadable": [{"repo": r, "reason": why} for r, why in unreadable]}, indent=2))
+    else:
+        prs = sum(r["kind"] == "PR" for r in waiting)
+        print(f"WAITING  {prs} green pull request(s), {len(waiting) - prs} issue gate(s), "
+              f"{len(repos) - len(unreadable)} of {len(repos)} repositories read")
+        for row in waiting:
+            print(line(row))
+        for row in sorted(skipped, key=lambda r: (-r["age_days"], r["repo"], r["number"])):
+            print(f"NOT COUNTED  {row['repo']}#{row['number']}  {row['age_days']}d  {row['reason']}  {row['title']}")
+        for repo, why in unreadable:
+            print(f"UNREADABLE  {repo}: {why}")
+    return 5 if unreadable else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
