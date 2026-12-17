@@ -1,11 +1,11 @@
 ---
 name: deploy-check
-description: "Use when the owner says \"it's merged, deploy it\", \"bring my install up to main\", \"the app is down after the upgrade\", or \"is the running copy current\". Takes a self-hosted install from a merged PR to verified running: says what changed since the running commit, rehearses an installer change in a throwaway container, gives the host commands in one block, verifies the running commit with a script, and works a failed deploy in a fixed order. Not for publishing a package or pushing a tag."
+description: "Use when the owner says \"it's merged, deploy it\", \"bring my install up to main\", \"the app is down after the upgrade\", or \"is the running copy current\". Takes an existing self-hosted install from a merged PR to verified running: says what changed since the running commit, rehearses an installer change in a throwaway container, gives the host commands in one block, verifies the running commit with a script, and works a failed deploy in a fixed order. Not for the first install of an app (that is go-live), publishing a package, or pushing a tag."
 ---
 
 # Deploy check
 
-`issue-queue` and `sibling-sweep` stop at an open PR, on purpose. This skill is the step after the owner says "merged": bring a self-hosted install up to the default branch, prove it is running the new commit, and, when it is not, ask the usual questions in the same order every time.
+`issue-queue` and `sibling-sweep` stop at an open PR, on purpose. This skill is the step after the owner says "merged": bring a self-hosted install up to the default branch, prove it is running the new commit, and, when it is not, ask the usual questions in the same order every time. An app that has never been deployed starts with `go-live`, which does the first install; this skill takes every deploy after that.
 
 It was written after seven sessions in two weeks carried on past "merged" by hand: an installer that failed on the host, a service that started but did not listen where the reverse proxy expected, an upgrade that answered 500, and a dashboard showing installs behind the default branch. Each time the same five questions were asked in a different order (is the service up, what does its log say, what address is it bound to, what commit is it running, does the public route reach it). `references/triage.md` is those questions in the order that finds the cause soonest.
 
