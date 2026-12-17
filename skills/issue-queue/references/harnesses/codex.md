@@ -10,6 +10,7 @@ You are here if your tool list has `spawn_agent`. That tool exists only when Cod
 | Resume a worker | `followup_task` to the worker's agent id with the failure and what to do. |
 | Wait for CI | One `ci_state.py OWNER/REPO <PR> <PR> ... --wait` for every open PR. It returns on the first change or after nine minutes; run it again for the rest. If your command timeout is shorter, pass `--timeout=<seconds under it>`. |
 | Ask the owner (who merges, step 1d) | Plain text, with the plan. |
+| Check the guard (step 0) | Not available here: the guard is a Claude Code plugin hook, and Codex runs no such hooks. Plan line: `Guard: not available here`. Don't run the probe. |
 | Branch prefix | `codex/` |
 | Rules file | `AGENTS.md` |
 

@@ -10,6 +10,7 @@ You are here if your tool list has `invoke_subagent`. The tool names and paramet
 | Resume a worker | `send_message(Recipient=<the worker's conversation id>, Message=<the failure and what to do>)`, then end your turn. |
 | Wait for CI | `schedule(DurationSeconds=45, Prompt="Re-run ci_state.py OWNER/REPO <every open PR>")`, then end your turn: one schedule for the batch, not one per PR. Not `--wait`: a command that blocks holds the turn open, as a shell `sleep` does, and needs approval. |
 | Ask the owner (who merges, step 1d) | Plain text, with the plan. |
+| Check the guard (step 0) | Not available here: the guard is a Claude Code plugin hook, and Antigravity runs no such hooks. Plan line: `Guard: not available here`. Don't run the probe: it is one more command to approve, for an answer known in advance. |
 | Branch prefix | `agy/` |
 | Rules file | `GEMINI.md` or `AGENTS.md` |
 

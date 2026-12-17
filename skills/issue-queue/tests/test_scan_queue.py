@@ -93,15 +93,16 @@ class FakeGh:
     """Answers scan_queue.gh(path). `tree` is the set of paths on the default branch, or None
     for a repository with no commits."""
 
-    def __init__(self, issues, tree=frozenset(), pulls=()):
+    def __init__(self, issues, tree=frozenset(), pulls=(), repo=None):
         self.issues, self.tree, self.pulls = issues, tree, list(pulls)
+        self.repo = {"default_branch": "main", **(repo or {})}
 
     def absent(self, code: int):
         return subprocess.CalledProcessError(1, "gh", stderr=f"gh: Not Found (HTTP {code})")
 
     def __call__(self, path: str):
         if path == "repos/owner/repo":
-            return {"default_branch": "main"}
+            return self.repo
         if path == "repos/owner/repo/branches/main":
             if self.tree is None:
                 raise self.absent(404)
@@ -187,6 +188,28 @@ class PullRequestBases(unittest.TestCase):
     def test_nothing_is_printed_when_every_pr_targets_the_default_branch(self):
         out = scan(FakeGh([prompt(2, BODY)], tree={PLAN}, pulls=self.PULLS[:1]))
         self.assertNotIn("is opened against", out)
+
+
+class DeleteBranchesOnMerge(unittest.TestCase):
+    """The setting the plan suggests when a run stacks: with it on, GitHub moves a pull request off a
+    branch that was deleted on merge. GitHub shows it only to a token that can administer the repository."""
+
+    def test_each_answer_is_printed(self):
+        for setting, line in ((True, "delete branches on merge: on\n"),
+                              (False, "delete branches on merge: off. If this run stacks, suggest"),
+                              (None, "delete branches on merge: unknown")):
+            with self.subTest(setting=setting):
+                repo = {} if setting is None else {"delete_branch_on_merge": setting}
+                self.assertIn(line, scan(FakeGh([prompt(2, BODY)], tree={PLAN}, repo=repo)))
+
+    def test_it_is_printed_for_an_empty_repository_too(self):
+        out = scan(FakeGh([prompt(2, BODY)], tree=None, repo={"delete_branch_on_merge": False}))
+        self.assertIn("delete branches on merge: off", out)
+
+    def test_json_carries_it(self):
+        data = json.loads(scan(FakeGh([prompt(2, BODY)], tree={PLAN}, repo={"delete_branch_on_merge": False}),
+                               "--json"))
+        self.assertIs(data["delete_branch_on_merge"], False)
 
 
 class Overlaps(unittest.TestCase):

@@ -61,6 +61,8 @@ First read the run's rules at <clone>/.worktrees/shared-rules.md, then the issue
 
 ## Orchestrator setup per worker
 
+One worktree per runner, the orchestrator included. When you build or test something yourself while workers are out (a check of your own, a fix on a branch below a running task), do it in a worktree of its own, never in one a worker is still using: in one build, the orchestrator's verification builds ran in the checkout an implementer was building in, and each clobbered the other's build output.
+
 Place every worktree inside the repository at `<clone>/.worktrees/<slug>` (where `<slug>` is a short kebab-case name for the issue, e.g. `issue-12-rate-limit` or `rate-limit`). Some harnesses confine a worker to the workspace, and a worktree beside the clone is outside it.
 
 ```sh
@@ -145,7 +147,7 @@ It reads the default branch from the repository, opens the PR against it, reads 
 
 Why a script for one API call: on 2026-12-02 a session opened five PRs for five issues that changed the same lines, the first against the default branch and each of the other four against the branch below it, each base typed by hand. The descriptions said GitHub would move each PR to the default branch as the one below merged. The repository did not delete merged branches, so nothing moved: all five showed as merged, and the default branch had the first one only. It took a sixth PR to bring the other four in. The same check runs once more before the report (`landed.py --opened`, step 1g), because a PR can also be opened or retargeted outside this script.
 
-A PR whose base is another PR's branch is merged into that branch, not into the default one. GitHub moves such a PR to the default branch only if the branch below it is deleted when it merges, which depends on a repository setting (delete branches on merge) that many repositories leave off. The skill does not rely on it and does not change it; if the owner turns it on, merged branches are tidied away and nothing else here changes.
+A PR whose base is another PR's branch is merged into that branch, not into the default one. GitHub moves such a PR to the default branch only if the branch below it is deleted when it merges, which depends on a repository setting (delete branches on merge) that many repositories leave off. The skill does not rely on it and does not change it; the plan suggests it when a run stacks and it is off (`planning.md`). If the owner turns it on, merged branches are tidied away, a base typed by hand somewhere else is moved when the branch below merges, and nothing else here changes.
 
 ## Why the worker doesn't push
 

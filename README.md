@@ -41,22 +41,57 @@ the command instead. It needs `python3` on the `PATH`.
 | When | Command | What happens |
 |---|---|---|
 | Always | A pull request opened with a base that is not the default branch (`gh pr create --base`, or the API with `base=`) | You are asked to approve it |
+| Always | An open pull request moved to a base that is not the default branch (`gh pr edit --base`, or the API's `PATCH` with `base=`) | You are asked to approve it |
 | During a queue run | Opening a pull request by hand (`open_pr.py` does it) | Refused |
 | During a queue run | Merging one by hand (`merge_pr.py` does it) | Refused |
 | During a queue run | `--no-verify`, or a changed `core.hooksPath` | Refused |
 | During a queue run | A commit on the default branch, or a push to it | Refused |
 | During a queue run | Pushing a tag, or `gh release create` | Refused |
 
-A run is recognised by what it leaves on disk: a `.queue/` folder in the checkout, or in a
-worktree under its `.worktrees/`. So a checkout with worktrees left over from an old run still
-counts as one; `cleanup_merged.py` removes them. The first row holds in every repository, with or
-without a run, because a pull request opened against another pull request's branch merges into
-that branch and stops there. The guard reads the command as text. It is not a sandbox: it stops
-the honest mistake, and misses a command it cannot see (one built by `eval`, or made by a
+A run is recognised by what it leaves on disk: a `.queue/` folder in the checkout, or in a worktree
+under its `.worktrees/`. So a checkout with worktrees left over from an old run still counts as
+one; `cleanup_merged.py` removes them. The first two rows hold in every repository, with or without
+a run, because a pull request opened against another pull request's branch merges into that branch
+and stops there; the question says to use the default branch instead, and moving a base to the
+default branch is never asked about. The guard reads the command as text. It is not a sandbox: it
+stops the honest mistake, and misses a command it cannot see (one built by `eval`, or made by a
 script). To turn it off, start Claude Code with `JIGS_GUARD=off` in the environment.
+
+#### Which install carries the guard
+
+| Install | The skills | The guard |
+|---|---|---|
+| The plugin from this repository's marketplace (above) | Yes | Yes |
+| A skill uploaded to a Claude account. Claude Code loads it as a plugin from the account's uploads, but that plugin holds `skills/` only | Yes | No |
+| `npx skills add`, or a copied `skills/<name>/` (below) | Yes | No |
+
+So the skill's text can arrive without its guard. On 2026-12-11 a session on a machine that had
+only the uploaded copy stacked seven pull requests with each base typed by hand. The guard would
+have asked about every one; it was not there, and four of them merged into the branch below. For
+the guard on a machine, install the plugin from this repository's marketplace on that machine, and
+drop the uploaded copy, so the skill loads once and from the install that has the hook. A plugin is
+installed per machine; each machine you run from needs it.
+
+`issue-queue` checks at the start of every run and says on its plan's `Guard:` line whether the
+guard answered (`present`), did not (`absent`, with the likely reason), was turned off, or cannot
+exist in that harness (`not available here`). The check is a command the guard is written to stop
+(`skills/issue-queue/scripts/guard_probe.py`): when the stop comes back, the hook is registered in
+that session. A missing guard is reported, not a reason to stop: the skill's rules hold as text.
 
 A plugin reaches Claude Code only. A skill saved to a Claude account, or installed in another
 harness, is a separate copy and is updated the way it was installed.
+
+### Any session: two lines for your global instructions
+
+The guard needs the plugin, and a skill's rules reach only a session that loads the skill. A
+session that just opens pull requests (building from a pasted prompt, say) may have neither; it
+always reads your global instructions (in Claude Code, `~/.claude/CLAUDE.md`; in another harness,
+its global rules file). These two lines carry the rule it needs:
+
+```markdown
+- Every pull request targets the default branch, whatever branch its work started from: a pull request merges into its base and stops there, and GitHub still shows it as merged. Never type another pull request's branch as the base.
+- A pull request whose branch was started from another pull request's branch begins its description with the merge order: "Merge after #N; review the last commits only."
+```
 
 ### Any harness: one skill at a time
 

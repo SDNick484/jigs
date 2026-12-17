@@ -40,6 +40,7 @@ Collect, per runnable issue, the append points it will touch: what the issue nam
 - Stack when two or more runnable issues share an append point. Merge order: the smallest and most independent first, the one most likely to need review rework last (rework low in a stack forces restacking everything above it).
 - Hand out numbered slots in merge order: next free checklist step, next migration number. Write them into each worker's brief so no two branches write the same "step 10".
 - A single runnable issue needs no stack, but still check its append points against open PRs and against issues that will run later (they tell the owner where the next conflict will be).
+- When the plan stacks anything (a lane of two or more, or branches stacked for their append points) and `scan_queue.py` printed `delete branches on merge: off`, add a **Suggestion** line to the plan: turn on "Automatically delete head branches" (Settings, General). With it on, when a PR merges and its branch is deleted, GitHub moves any PR that pointed at that branch to the default branch, so a base typed by hand outside the scripts heals itself instead of merging into the branch below. It is the owner's setting: the run never changes it (Limits). The script reads it from `gh api repos/OWNER/REPO -q .delete_branch_on_merge`; GitHub shows it only to a token that can administer the repository, so `unknown` gets no suggestion, only a mention. Why: both stacks that merged into their own branches (2026-12-02 and 2026-12-11) were in repositories with it off.
 
 ## What a long run costs
 
@@ -70,6 +71,8 @@ The `Model` column shows the issue's tier and, in brackets, the model your harne
 **Numbers handed out:** <HARDWARE_VALIDATION step 14 → #30 (when it runs)>
 **Merge order:** <...>
 **Who merges:** <you, each PR | the run, as CI goes green (you said so) | asking below; workers start meanwhile>
+**Guard:** <present | absent: <the probe's hint>; the plugin from the jigs marketplace carries it, and the run goes on under the written rules | off (JIGS_GUARD=off) | not available here>
+**Suggestion:** <only when the run stacks and delete-branches-on-merge is off: turn on "Automatically delete head branches" (Settings, General). Yours to change; the run never does>
 **Starting now:** #32. <or: "Waiting for your answer on X before starting.">
 
 **Questions for you:**

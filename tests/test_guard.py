@@ -114,6 +114,45 @@ class OutsideARun(Case):
             with self.subTest(command=command):
                 self.assertAsked(command, saying="'claude/app-first'")
 
+    def test_the_ask_says_what_to_do_instead(self) -> None:
+        verdict = self.check("gh pr create --base claude/app-first --fill")
+        self.assertIn("Use 'main' instead: a branch that starts from another branch does not need that"
+                      " branch as its base", verdict[1])
+        verdict = self.check("gh pr create -R owner/unknown --base main --fill")
+        self.assertIn("Use 'the default branch' instead", verdict[1])
+
+    def test_moving_a_base_off_the_default_branch_is_put_to_the_owner(self) -> None:
+        # 2026-12-12: the stack's last pull request was moved by PATCH, and the guard passed it.
+        for command in (
+            "gh api -X PATCH repos/owner/repo/pulls/7 -f base=claude/app-first",
+            "gh api repos/owner/repo/pulls/7 -X PATCH -f base=claude/app-first",
+            "gh api --method PATCH /repos/{owner}/{repo}/pulls/7 -F base=claude/app-first",
+            "gh api -XPATCH repos/owner/repo/pulls/7 --raw-field base=claude/app-first",
+            "gh api --method=patch repos/owner/repo/pulls/7 --field base=claude/app-first -f title=t",
+            "gh pr edit 7 --base claude/app-first",
+            "gh pr edit 7 -B claude/app-first",
+            "gh pr edit --base=claude/app-first",
+            "gh pr edit -R owner/repo 7 --title t --base claude/app-first",
+            "git status && gh pr edit 7 --add-label x -B claude/app-first",
+        ):
+            with self.subTest(command=command):
+                self.assertAsked(command, saying="would be moved to 'claude/app-first'")
+
+    def test_moving_a_base_to_the_default_branch_or_editing_something_else_passes(self) -> None:
+        for command in (
+            "gh api -X PATCH repos/owner/repo/pulls/7 -f base=main",
+            "gh api -X PATCH repos/{owner}/{repo}/pulls/7 -f base=main",
+            "gh api -X PATCH repos/owner/repo/pulls/7 -f title=t -f body=b",
+            "gh api repos/owner/repo/pulls/7",
+            "gh api repos/owner/repo/pulls/7 -X GET -f base=other",
+            "gh pr edit 7 --base main",
+            "gh pr edit 7 -B main --title t",
+            "gh pr edit 7 --title 'base claude/app-first' --body '-B x'",
+            "gh pr edit 7 --add-label x",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
     def test_the_default_branch_is_read_per_repository(self) -> None:
         self.remote = {"owner/repo": "main", "owner/other": "trunk"}
         self.assertAllowed("gh pr create -R owner/other --base trunk --fill")
@@ -248,6 +287,41 @@ class InARun(Case):
         self.assertAllowed("git commit -m x", self.tree)
 
 
+class Probe(Case):
+    """The guard's half of issue-queue's check that the hook is registered (scripts/guard_probe.py)."""
+
+    PROBE = ROOT / "skills" / "issue-queue" / "scripts" / "guard_probe.py"
+
+    def test_the_probe_is_stopped_with_the_answer(self) -> None:
+        for command in (
+            f"python3 {self.PROBE}",
+            f"{self.clone}/.venv/bin/python -I {self.PROBE}",
+            "python3 /elsewhere/plugins/issue-queue/skills/issue-queue/scripts/guard_probe.py",
+            f"cd /tmp && python3 {self.PROBE}",
+            f"bash -c 'python3 {self.PROBE}'",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(command, saying="jigs guard: PRESENT")
+
+    def test_it_is_answered_in_a_run_too_and_names_the_guard_that_answered(self) -> None:
+        verdict = self.check(f"python3 {self.PROBE}", self.start_run())
+        self.assertEqual(verdict[0], "deny")
+        self.assertIn(str(SCRIPT), verdict[1])
+
+    def test_only_running_the_probe_is_the_probe(self) -> None:
+        for command in (
+            f"cat {self.PROBE}",
+            "python3 -m unittest skills/issue-queue/tests/test_guard_probe.py",
+            "git log -- skills/issue-queue/scripts/guard_probe.py",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_the_probe_the_guard_answers_is_the_one_the_skill_ships(self) -> None:
+        self.assertEqual(guard.PROBE, self.PROBE.name)
+        self.assertTrue(self.PROBE.is_file())
+
+
 class Hook(Case):
     """The script as Claude Code runs it: JSON in on stdin, a decision (or nothing) out on stdout."""
 
@@ -275,6 +349,17 @@ class Hook(Case):
     def test_the_owner_can_turn_it_off(self) -> None:
         tree = self.start_run()
         self.assertIsNone(self.hook("git commit --no-verify -m x", tree, env={"JIGS_GUARD": "off"}))
+
+    def test_the_probe_reaches_the_session_as_a_refusal_and_runs_when_the_guard_is_off(self) -> None:
+        command = f"python3 {Probe.PROBE}"
+        out = self.hook(command, self.clone)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(out["hookSpecificOutput"]["permissionDecisionReason"].startswith("jigs guard: PRESENT"))
+        self.assertIsNone(self.hook(command, self.clone, env={"JIGS_GUARD": "off"}))
+        # With the guard off the probe does run, and says so itself.
+        done = subprocess.run([sys.executable, str(Probe.PROBE)], capture_output=True, text=True,
+                              env={**ENV, "JIGS_GUARD": "off", "CLAUDECODE": "1"})
+        self.assertTrue(done.stdout.startswith("OFF"), done.stdout)
 
     def test_a_guard_that_cannot_decide_lets_the_call_through(self) -> None:
         for stdin in ("", "not json", "[]", '{"tool_name": "Bash", "tool_input": null}'):

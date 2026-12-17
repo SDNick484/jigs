@@ -19,7 +19,10 @@ a procedure that was first done by hand several times, with the lessons that wer
   `issue-queue`'s rules say a run never makes. It enforces those rules; it does not replace them,
   since a harness without the plugin has only the text. A rule added to the guard is one the skill
   already states, and `tests/test_guard.py` gets a case for it. The guard allows the call when it
-  cannot decide: keep it that way.
+  cannot decide: keep it that way. It also stops one probe on purpose,
+  `skills/issue-queue/scripts/guard_probe.py`, which is how a session tells the hook is
+  registered (an account-uploaded copy of a skill has no `hooks/`). The guard's half of that check
+  is tested in `tests/test_guard.py`, the script's half in the skill's own tests; keep the name.
 - `.github/scripts/privacy_scan.py` and `tests/test_privacy_scan.py`: the public-repo scan, copied
   from `mcp-server-steam-backlog` at `c6a969b`, and the test again after that repo gave it its own
   git environment (blob `464c040`). One difference: the `PRIVATE_NETS` line carries a
