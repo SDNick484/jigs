@@ -51,6 +51,10 @@ The steps below say *dispatch a worker*, *resume a worker* and *wait*. How each 
 
 Each file also gives the model for each tier, the branch prefix, and any lines to add to the workers' shared rules.
 
+### Check the guard
+
+The `jigs` plugin carries a guard that refuses the commands this skill's Limits forbid, but only the plugin install brings it: a copy of the skill uploaded to an account or copied by hand has the text and no guard. Your harness file says how to check (in Claude Code, `scripts/guard_probe.py`, which the guard stops when it is there; in a harness with no plugin hooks, there is nothing to check: `not available here`). Put the answer on the plan's `Guard:` line. When it is absent, say so in the plan with the reason the check gives; the run goes on, because the rules here hold without it.
+
 ## 1. Work the queue
 
 ### 1a. Gather facts
@@ -115,7 +119,7 @@ One worker per issue, dispatched as soon as its lane allows, on the model your h
 
 An issue that stacks on another starts when that one's worker has handed back its branch, in a worktree based on that branch. Lanes that share nothing run at the same time. Update the ledger at every dispatch, hand-back and push.
 
-The orchestrator does all clones, fetches and pushes **one at a time**. Workers commit locally and hand back their branch. Before a branch is pushed, or another is started on top of it, check it:
+The orchestrator does all clones, fetches and pushes **one at a time**. Workers commit locally and hand back their branch. When the owner merges, run `scripts/landed.py OWNER/REPO --opened <every PR this run has opened>` before every push and before opening every new PR: the owner can merge between your turns without saying so (`references/merging.md`, "When the owner merges"). Before a branch is pushed, or another is started on top of it, check it:
 
 ```sh
 python3 <skill-dir>/scripts/prepush_check.py <worktree> --base <what it started from> --issue <N> \
@@ -186,4 +190,4 @@ For a written plan with numbered tasks (and usually a spec beside it) that shoul
 - `references/merging.md`: the question asked at the start, the loop when the run merges for the owner, and what it still leaves for them.
 - `references/after-merge.md`: restacking, conflict checks, how much of the gate to repeat, shallow-clone repair, cleaning up what merged.
 - `references/example-harmony.md`: the 2026-11-12 run and the dry-run plan for #30 to #33.
-- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/open_pr.py`, `scripts/landed.py`, `scripts/merge_pr.py`, `scripts/cleanup_merged.py`: run them; read them only to change them.
+- `scripts/scan_queue.py`, `scripts/ci_state.py`, `scripts/prepush_check.py`, `scripts/open_pr.py`, `scripts/landed.py`, `scripts/merge_pr.py`, `scripts/cleanup_merged.py`, `scripts/guard_probe.py`: run them; read them only to change them.

@@ -9,6 +9,10 @@ Reads (REST only; GraphQL is blocked in some sessions):
   - the state of every issue or PR a prompt mentions
   - whether the default branch exists (a new repository has none until its first commit),
     and whether each document a prompt cites by path is on it
+  - the repository's "Automatically delete head branches" setting (`delete_branch_on_merge`):
+    with it on, GitHub moves a pull request to the default branch when the branch it pointed at
+    is deleted on merge. Printed as on, off, or unknown (GitHub shows it only to a token
+    that can administer the repository)
 
 Prints, per prompt issue: the suggested model and its tier, the header lines if present
 (Runs after / Builds on / Needs the owner / Reserves), every #N it mentions with that item's
@@ -46,6 +50,13 @@ TIERS = (
     ("heavy", re.compile(r"\b(heavy|opus|pro|high)\b", re.I)),
     ("standard", re.compile(r"\b(standard|sonnet|flash|medium)\b", re.I)),
 )
+
+# "Automatically delete head branches", as the plan needs it (references/planning.md).
+AUTO_DELETE = {
+    True: "on",
+    False: "off. If this run stacks, suggest turning it on in the plan; it is the owner's setting, not the run's",
+    None: "unknown (this token is not shown the setting)",
+}
 
 
 def tier_of(model_line: str | None) -> str | None:
@@ -125,16 +136,18 @@ def is_absent(err: subprocess.CalledProcessError) -> bool:
     return any(f"HTTP {code}" in (err.stderr or "") for code in (404, 409))
 
 
-def default_branch(repo: str) -> tuple[str, bool]:
-    """(name, exists). A repository with no commits has a default branch name and no branch."""
-    name = gh(f"repos/{repo}")["default_branch"]
+def default_branch(repo: str) -> tuple[str, bool, bool | None]:
+    """(name, exists, delete branches on merge). A repository with no commits has a default
+    branch name and no branch. The setting is None when the token is not shown it."""
+    info = gh(f"repos/{repo}")
+    name, auto_delete = info["default_branch"], info.get("delete_branch_on_merge")
     try:
         gh(f"repos/{repo}/branches/{name}")
     except subprocess.CalledProcessError as err:
         if is_absent(err):
-            return name, False
+            return name, False, auto_delete
         raise
-    return name, True
+    return name, True, auto_delete
 
 
 def on_branch(repo: str, branch: str, path: str) -> bool:
@@ -183,7 +196,7 @@ def main() -> int:
         for n in re.findall(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", pr["body"] or "", re.I):
             in_progress.setdefault(int(n), []).append(pr["number"])
 
-    branch, branch_exists = default_branch(repo)
+    branch, branch_exists, auto_delete = default_branch(repo)
     # A pull request opened against another pull request's branch merges into that branch,
     # not into the default one, and still shows as merged.
     off_default = [
@@ -264,6 +277,7 @@ def main() -> int:
 
     if as_json:
         print(json.dumps({"repo": repo, "default_branch": {"name": branch, "exists": branch_exists},
+                 "delete_branch_on_merge": auto_delete,
                  "prs_off_default_branch": off_default, "prompts": rows,
                  "in_most_issues": {"files": shared_files, "identifiers": shared_ids},
                  "overlaps": overlaps}, indent=2))
@@ -271,10 +285,11 @@ def main() -> int:
 
     print(f"{repo}: {len(rows)} open prompt issue(s), {len(open_prs)} open PR(s)")
     if branch_exists:
-        print(f"default branch: {branch}\n")
+        print(f"default branch: {branch}")
     else:
         print(f"default branch: none ({branch} has no commits). No worker can branch from it or read "
-              "a file on it: seed the repository before planning.\n")
+              "a file on it: seed the repository before planning.")
+    print(f"delete branches on merge: {AUTO_DELETE[auto_delete]}\n")
     for o in off_default:
         print(f"!! PR #{o['number']} is opened against {o['base']}, not {branch}: merging it will not "
               f"reach {branch}. Retarget it before it is merged.\n")

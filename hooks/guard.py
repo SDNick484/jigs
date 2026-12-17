@@ -8,8 +8,14 @@ goes on as it would have.
 One rule holds everywhere, whether or not a skill is loaded:
 
   a pull request opened with a base that is not the default branch (`gh pr create --base X`, or
-  `gh api repos/O/R/pulls -f base=X`) is put to the owner to approve. Such a pull request merges
-  into that branch and stops there, and GitHub still shows it as merged.
+  `gh api repos/O/R/pulls -f base=X`), or moved to one (`gh pr edit --base X`, or
+  `gh api -X PATCH repos/O/R/pulls/N -f base=X`), is put to the owner to approve. Such a pull
+  request merges into that branch and stops there, and GitHub still shows it as merged. Moving a
+  base to the default branch is never asked about.
+
+It also answers one probe: `python3 .../guard_probe.py` (issue-queue's scripts/) is stopped with
+a reason that starts `jigs guard: PRESENT`. That is how a session tells the hook is registered:
+the script itself only runs, and says the guard is absent, when nothing stopped it.
 
 The rest hold only during a queue run, and are refused outright. A run is recognised by what it
 leaves on disk: a `.queue/` folder in the checkout the command runs in, or in any worktree under
@@ -65,6 +71,19 @@ HOOKS = (
 TAG = (
     "jigs guard: a queue run never pushes a tag or creates a release: neither can be taken"
     " back. Leave it to the owner and name it in the report."
+)
+PROBE = "guard_probe.py"
+PRESENT = (
+    "jigs guard: PRESENT. This hook ({path}) read the command before it ran and stopped it: it stops"
+    " this probe on purpose, and nothing else was refused. So the guard is registered in this"
+    " session and reads its shell commands. Write 'Guard: present' in the plan and go on. This says"
+    " the hook runs here; it does not say this copy of it is the current one, or that another"
+    " session or machine has it."
+)
+INSTEAD = (
+    " Use '{default}' instead: a branch that starts from another branch does not need that branch"
+    " as its base. Its pull request shows the commits below it until they merge, and its"
+    " description starts with the merge order."
 )
 WRAPPERS = {"sudo", "command", "env", "time", "nohup", "exec"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
@@ -184,28 +203,35 @@ def first(opts: dict[str, list[str]], *names: str) -> str | None:
 # --- the rules -----------------------------------------------------------------------------------
 
 
-def base_verdict(base: str | None, slug: str | None, cwd: str) -> Verdict | None:
-    """Outside a run: a typed base that is not the default branch goes to the owner."""
+def base_verdict(base: str | None, slug: str | None, cwd: str, moving: bool = False) -> Verdict | None:
+    """A typed base that is not the default branch goes to the owner, when a pull request is
+    opened with it or (`moving`) an open one is moved to it."""
     if not base:
         return None
     default = default_branch(cwd, slug)
     if default is None:
         return "ask", (
-            f"jigs guard: this pull request names the base '{base}', and the default branch could"
-            " not be read to compare. A pull request whose base is another pull request's branch"
-            " merges into that branch and stops there. Approve only if the base is right."
+            f"jigs guard: this pull request {'would be moved to' if moving else 'names'} the base"
+            f" '{base}', and the default branch could not be read to compare. A pull request whose"
+            " base is another pull request's branch merges into that branch and stops there."
+            + INSTEAD.format(default="the default branch") + " Approve only if the base is right."
         )
     if base != default:
+        doing = "be moved to" if moving else "be opened against"
         return "ask", (
-            f"jigs guard: this pull request would be opened against '{base}', and the default"
-            f" branch is '{default}'. It would merge into '{base}' and stop there, and GitHub would"
-            " still show it as merged. Approve only if that is what you mean."
+            f"jigs guard: this pull request would {doing} '{base}', and the default branch is"
+            f" '{default}'. It would merge into '{base}' and stop there, and GitHub would still show"
+            " it as merged." + INSTEAD.format(default=default)
+            + f" Approve only if you mean '{base}'."
         )
     return None
 
 
 GH_API_VALUED = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "-H", "--header", "-q", "--jq",
                  "-t", "--template", "--input", "--hostname", "-p", "--preview", "--cache"}
+PR_EDIT_VALUED = {"-B", "--base", "-R", "--repo", "-t", "--title", "-b", "--body", "-F", "--body-file",
+                  "-m", "--milestone", "--add-assignee", "--remove-assignee", "--add-label", "--remove-label",
+                  "--add-project", "--remove-project", "--add-reviewer", "--remove-reviewer"}
 
 
 def gh_rule(args: list[str], cwd: str) -> Verdict | None:
@@ -216,6 +242,9 @@ def gh_rule(args: list[str], cwd: str) -> Verdict | None:
                                      "-b", "--body", "-F", "--body-file", "-a", "--assignee", "-l",
                                      "--label", "-m", "--milestone", "-r", "--reviewer", "-T", "--template"})
         return base_verdict(first(opts, "--base", "-B"), first(opts, "--repo", "-R"), cwd)
+    if args[:2] == ["pr", "edit"]:
+        opts, _ = options(args[2:], PR_EDIT_VALUED)
+        return base_verdict(first(opts, "--base", "-B"), first(opts, "--repo", "-R"), cwd, moving=True)
     if args[:2] == ["pr", "merge"]:
         return ("deny", MERGE + IN_RUN) if in_run(cwd) else None
     if args[:2] == ["release", "create"]:
@@ -237,6 +266,10 @@ def gh_rule(args: list[str], cwd: str) -> Verdict | None:
             return "deny", OPEN + IN_RUN
         slug = None if "{" in created.group(1) else created.group(1)
         return base_verdict(fields.get("base"), slug, cwd)
+    moved = re.fullmatch(r"repos/([^/]+/[^/]+)/pulls/\d+", endpoint)
+    if moved and method == "PATCH":
+        slug = None if "{" in moved.group(1) else moved.group(1)
+        return base_verdict(fields.get("base"), slug, cwd, moving=True)
     return None
 
 
@@ -356,6 +389,8 @@ def check(command: str, cwd: str, depth: int = 0) -> Verdict | None:
             continue
         prog = os.path.basename(seg[0])
         verdict = None
+        if (prog == PROBE or prog.startswith("python")) and PROBE in (os.path.basename(w) for w in seg[:4]):
+            return "deny", PRESENT.format(path=Path(__file__).resolve())
         if prog in ("cd", "pushd") and len(seg) > 1:
             cwd = resolve(cwd, seg[1])
         elif prog in SHELLS and "-c" in seg[1:-1] and depth < 3:
@@ -375,7 +410,7 @@ def main() -> int:
         if os.environ.get("JIGS_GUARD", "").lower() in ("off", "0", "false", "no"):
             return 0
         command = (event.get("tool_input") or {}).get("command") or ""
-        if event.get("tool_name") != "Bash" or not re.search(r"\b(git|gh)\b", command):
+        if event.get("tool_name") != "Bash" or not re.search(r"\b(git|gh)\b|" + re.escape(PROBE), command):
             return 0
         verdict = check(command, event.get("cwd") or os.getcwd())
     except Exception:  # noqa: BLE001 - a guard that cannot decide lets the call through

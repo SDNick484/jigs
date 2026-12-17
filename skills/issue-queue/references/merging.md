@@ -15,6 +15,24 @@ Asked once per run, with the plan. Use your harness's question tool if your harn
 
 Why it is a question and not a default: with the owner merging, a queue whose issues unblock each other waits for a person at every step. With the run merging, nobody reads a diff before it lands. Which cost matters is the owner's call per run, so ask.
 
+## When the owner merges: look before every push
+
+The owner can merge at any moment, and does not always say "merged" first. So before every push, and before opening every new PR, read every PR this run has opened so far:
+
+```sh
+python3 <skill-dir>/scripts/landed.py OWNER/REPO --opened <every PR this run has opened>
+```
+
+- `OPEN` (and `LANDED` for what the ledger already shows as merged): go on.
+- `LANDED` for a PR the ledger does not show as merged: the owner merged it. Do `after-merge.md` for it first, from "Before any rebase": what you were about to push may sit on it.
+- `NOT_ON_DEFAULT`: stop pushing. A PR merged into another branch; offer the repair in `after-merge.md` first, since every push on top of it adds to what the repair PR has to carry.
+- `RETARGETED`: a PR pointed at another branch and has just been moved to the default branch. Do what step 1g says for it (CI again, its description).
+- `CLOSED`: the owner closed it. Ask before pushing anything that sits on it.
+
+It costs one API call per PR. Why: on 2026-12-11 a session stacked seven PRs, said it would move each to the default branch as the one below merged, and had nothing that looked. The owner merged five within six minutes; four of them merged into the branch below. The session noticed about seven hours later, while opening the seventh, and the owner got one merge of 92 commits where five small ones were expected. A read before the next push would have shown the second as `NOT_ON_DEFAULT` within minutes, and one before any of them would have moved every stacked base to the default branch (`RETARGETED`) before a merge could go wrong.
+
+When the run merges, every merge goes through `merge_pr.py`, which refuses a PR that does not target the default branch and confirms each merge landed; this section is for the owner's merges.
+
 ## When the run merges
 
 Merging is one command, so that it is done the same way every time and the checks cannot be skipped:
