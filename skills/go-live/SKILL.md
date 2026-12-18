@@ -26,7 +26,8 @@ Read the app repo's agent rules file (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`), 
 - the deploy tool, its manifest file and where the repo keeps it, and the command that does a first deploy (some tools call it adopt, install or onboard);
 - the host, the distribution and init system it runs, and the container image that matches it;
 - the app's code, data and config paths, the port, and the backup or snapshot that covers the host's data;
-- the public hostname, the access layer in front of it, and how a client with no browser is admitted (a bypass for the health path, or a service credential);
+- the public hostname, whether other services share it (the app then sits under a path prefix), the access layer in front of it, and how a client with no browser is admitted (a bypass for the health path, or a service credential);
+- how the deploy tool and the tracker read the health path: from outside with no credential, from outside with a service credential, or on the host (line 1 depends on it);
 - the tracker, what an entry holds, and who makes one;
 - the health path, and the fields its answer is expected to carry (the commit and the repo).
 
@@ -38,7 +39,7 @@ Every line is checked by reading, and gets one of four answers: **pass**, **miss
 
 | Line | Passes when | Read from |
 |---|---|---|
-| 1. Health before sign-in | The health path answers with no credentials, and the answer carries the commit and the repo | `golive_check.py` |
+| 1. Health for clients with no browser | The health path answers every client that has to read it with no browser (the deploy tool, the tracker), without the app's own sign-in, and the answer carries the commit and the repo. Read from outside with no credentials, or, where that is refused and the deploy tool and the tracker read health on the host or with a service credential, on the host by a pasted answer | `golive_check.py`, and the owner's paste |
 | 2. Deploy manifest and release rehearsal | The repo carries the deploy tool's manifest, valid by the tool's own check, and CI rehearses a release from it | the repo, its CI run |
 | 3. Installer rehearsed on the host's distribution | A run of the installer in that distribution's image, fresh and over an existing install, finished and kept existing config | CI, or a rehearsal run now |
 | 4. Data named and backed up | The data path is named in the repo, and the host's backup or snapshot covers that path | the repo, output the owner pastes |
@@ -57,7 +58,13 @@ python3 <skill-dir>/scripts/golive_check.py https://app.example.com/healthz --re
 
 It prints one line each for 1, 5 and 7, as `PASS`, `MISSING`, `REFUSED` or `DOWN`, and never anything from the response but the status, the host a redirect points at, and the commit and repo. A refusal (401, 403, or a redirect to a sign-in page) is kept apart from an outage (5xx, or no answer): a refusal is fixed at the access layer, an outage at the service or the proxy. Exit codes: 0 all pass, then 1, 2, 3 for the worst of missing, refused, down; 64 usage.
 
-Where the access layer admits non-browser clients with a service credential, the owner can let the script send it, read from an environment variable and never from the command line: `--header NAME=ENV_VAR`, once per header. Line 1 is always asked without it; only lines 5 and 7 use it. It is sent only to the URL's own host, over https, and never printed.
+Where the access layer admits non-browser clients with a service credential, the owner can let the script send it, read from an environment variable and never from the command line: `--header NAME=ENV_VAR`, once per header. Line 1 is always asked without it; only lines 5 and 7 use it (and the control request, which carries the same headers). It is sent only to the URL's own host, over https, and never printed.
+
+**A hostname other services share.** When the health URL sits under a path prefix (`/svc-1/healthz`) and the answer is a refusal or a 404, the script sends one more GET to a path under a fixed synthetic prefix that no service can own, with the same headers and no query. If that is refused the same way (same status, and the same host in a redirect), line 5 says in words that the access layer answers before any route, so the refusal does not show whether the route exists; the verdict stays `REFUSED`. With `--header` credentials the same request tells a missing route (`MISSING`) from a route that answers (`PASS`). Why: on the first pre-check of a service on such a hostname, every line read as refused, and so did a sibling that had been live for weeks; a refusal that every path gets says nothing about this one. Without a prefix the old test stands: the health path against the root of the hostname.
+
+**Line 1 on the host.** Where the access layer refuses every request with no credentials before any service sees it, line 1 cannot pass from outside however correct the handler is. The two ways to pass it are a bypass on the health path, which makes every service's health path on that hostname public for the sake of a checklist and is the owner's choice, never this skill's suggestion, or a pasted answer: the owner runs the one command in `references/owner-block.md` on the host, which asks the health path on loopback, and pastes the output. `--loopback-answer FILE` (or `-` for stdin) checks that paste with the code that reads a live answer, and the line reads `1 PASS ... (read on the host, pasted)` so it is never mistaken for one read from outside. The paste counts only when both hold: the script read line 1 from outside as `REFUSED`, and step 0 found that the deploy tool and the tracker read health on the host or with a service credential (the script cannot check that; you do, and you say which in the report). A `MISSING` or `DOWN` from outside is never overridden by a paste. The script only reads the file; it never connects to a loopback address. Line 7 reads the paste too, where nothing from outside answered.
+
+**A degraded app.** A 503 whose body carries the `--expect` commit and the repo reads `7 PASS ... degraded (HTTP 503)`: the deploy is there, and the app says something it depends on is not. Line 1 and line 5 keep their own reading (`DOWN`), and every other 5xx is `DOWN`. Why: a server whose upstream device is off answers its health path with 503 and the right commit, and `deploy-check` counts that as deployed; this skill reading it as an outage made the two disagree.
 
 The commit is read exactly as `scripts/deploy_state.py` reads it (the same file `deploy-check` carries, beside this one), so the two skills agree on what an app reports.
 
@@ -73,7 +80,7 @@ After the owner's steps, run `golive_check.py` again and re-read every line the 
 
 ```
 <app>: 6 of 8 lines pass. First deploy at abc1234 by the deploy tool.
-1 pass     golive_check: commit abc1234, repo OWNER/REPO, before sign-in
+1 pass     golive_check: commit abc1234, repo OWNER/REPO, from outside (or: read on the host, pasted; deploy tool reads health on the host)
 2 pass     manifest at <path>, the tool's check passed; CI release rehearsal, run <id>
 ...
 8 missing  no rollback yet: the first release has nothing to roll back to; rehearse after the second

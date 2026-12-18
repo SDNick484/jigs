@@ -7,20 +7,25 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 ## What these come from
 
 - On 2026-12-01 a test from outside the host asked an app's health path as a client with no browser, and got a redirect to the access layer's sign-in page. The health path was behind sign-in, so nothing but a browser could tell whether the app was up. (Lines 1 and 5.)
+- A pre-check of a remote server that was about to go live, and of a sibling that had been live for weeks on the same hostname, read lines 1, 5 and 7 as refused (HTTP 401) for both. The access layer answers every request with no credentials before any service sees it, so line 1 could not pass from outside for any service on that hostname, and a refusal could not be told from a missing route. The same pre-check printed `DOWN` for a server whose upstream device was off, which answered its health path with 503 and the right commit. (Lines 1, 5 and 7.)
 - On 2026-12-03 tracker entries for nine apps were added by hand in one sitting. Every one of them read as health unknown until the tracker's next probe; one was expected to read as down because its probe would be refused, not because it was down; two public routes were left that no tracked app claimed. The tracker gained a separate state for a refused probe that same day, because a refusal had been counted as an outage. (Lines 1, 5 and 6.)
 - On 2026-12-08 and 2026-12-09 apps that were already running were adopted into the deploy tool one at a time, from commands pasted to the host. When that was done, four of them still had no deploy manifest in their repo, and some were not in the deploy tool's registry at all. (Lines 2 and 7.)
 
-## 1. The app answers a health path before sign-in, with its commit and repo
+## 1. The health path answers, with its commit and repo, for every client with no browser
 
 **Read:** `golive_check.py HEALTH_URL --repo OWNER/REPO`. Then the handler in the repo, to see that the commit comes from the build (a file the installer or the deploy tool writes) and not from a constant.
 
-**Pass:** `1 PASS`: 2xx with no credentials, a commit, and the repo the route should lead to.
+**Pass:** `1 PASS`, one of two ways, and the report says which:
+- *from outside*: 2xx with no credentials, a commit, and the repo the route should lead to;
+- *on the host*: the owner pasted the output of the loopback command in `owner-block.md`, and `golive_check.py --loopback-answer FILE` reads a 2xx with a commit and the repo (`1 PASS ... (read on the host, pasted)`). This counts only when the script's reading from outside is `REFUSED` and step 0 found that the deploy tool and the tracker read health on the host or with a service credential. Why: where the access layer answers every request with no credentials before any service sees it, no handler can pass from outside, and the other way to pass is a bypass on the health path, which makes every service's health path on that hostname public for the sake of a checklist. A `MISSING` or `DOWN` from outside is never overridden by a paste.
 
 **Usually missed by:**
 - a health path that sits behind the app's own sign-in, or behind the access layer (`REFUSED`). The tracker's probe and the deploy tool's post-deploy check are clients with no browser, so they see a refusal where the app is fine;
 - an answer with a status and no commit (`MISSING ... no commit`): `deploy-check` then prints `NO_COMMIT` on every later deploy, and nothing can say whether the app is current;
 - an answer with no repo: a route that points at another app on the same host answers 200 and passes everything else;
 - a commit that is a constant or the word `unknown` outside a build (a source archive, a test run). Read where the value comes from.
+
+**Under a shared hostname:** the health path a client outside can reach is the one under the service's own prefix, not the one at the root; read which the handler serves. Where the access layer refuses it, there is nothing in the app to fix: the pasted answer is the evidence, or the owner decides on a bypass.
 
 **Fix:** a pull request to the app (health handler, and the build step that stamps the commit). This is in the repo, so it comes first in the block.
 
@@ -62,6 +67,8 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 
 **Usually missed by:** a route made for the browser and tested in one, so every probe is refused; a hostname with no route at all, which answers the proxy's catch-all 404 (`5 MISSING`); a route that leads to another app (line 1's repo check catches this one). `REFUSED` is a policy question, `DOWN` is a service or proxy question: do not fix one as the other.
 
+**Under a shared hostname:** the route is a path rule on a hostname other services use. Read that the rule is for this prefix only (not the whole hostname), and that the rules file says which callers are admitted: people through the access layer, and automated callers only by a credential the app itself lists. A service credential that the access layer admits and the app does not list is a refusal by the app, which is correct, not a gap. For a prefixed URL the script sends one control request to a path no service can own: a refusal that the control gets too is the access layer answering before any route, and shows nothing about whether this route exists (`REFUSED`, in words); with `--header` credentials the control tells `MISSING` (no route for the prefix) from `PASS`.
+
 **Fix:** host steps for the owner: the route, then its access policy. Never made by the session.
 
 ## 6. The tracker entry has the URL, host, port, kind, and probe path
@@ -72,13 +79,15 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 
 **Usually missed by:** an entry with no probe path, so the tracker shows unknown for ever; an entry probing the app's root, which is behind sign-in; a port or host copied from the reference app; a public route that no entry claims, so the route keeps working after the app is gone and nothing notices.
 
+**Under a shared hostname:** the tracker's probe path is the prefixed health path (`/svc-1/healthz`), and the entry says how the probe is admitted (the bypass, or the service credential the app lists). An entry that probes the root of a shared hostname probes no service.
+
 **Fix:** a step for the owner, with every field's value written out. Never made by the session.
 
 ## 7. The first deploy went through the deploy tool, and the running commit is the merged one
 
 **Read:** the deploy tool's own record for the app (its status file, its log, its registry: whatever its documentation names), which the owner pastes; then `golive_check.py --expect MERGED_SHA`.
 
-**Pass:** the deploy tool's record shows a deploy of the merged commit, and `7 PASS`.
+**Pass:** the deploy tool's record shows a deploy of the merged commit, and `7 PASS`. A 503 whose body carries the merged commit and the repo reads `7 PASS ... degraded (HTTP 503)`: deployed, and the app says something it depends on is not up (an upstream device that is off, for example). Say so in the report; it is not an outage of the deploy. Line 1 and line 5 still read `DOWN` for it, and any other 5xx is `DOWN`.
 
 **Usually missed by:** an app installed by its installer by hand, which is running and current and unknown to the deploy tool: the next merge is not deployed, and nothing rolls it back. A commit that matches is not enough; the record must be the deploy tool's.
 
@@ -91,5 +100,7 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 **Pass:** the rollback finished, this app reports the commit it was rolled back to, and every dependent answers.
 
 **Usually missed by:** a dependent that was not restarted with the app, so it holds the old code or a dead connection; a rollback over a migration (`deploy-check`'s `references/rollback.md` says when not to). On a first deploy there is nothing to roll back to: the line is **missing** until the second release, and the report says so rather than passing it.
+
+**Under a shared hostname:** where nothing depends on the service, the rehearsal checks the service itself and the other services on the same hostname, since they share the route table: a rollback that touches the route or the access policy touches all of them.
 
 **Fix:** a host step for the owner, run once, after the second release if need be.

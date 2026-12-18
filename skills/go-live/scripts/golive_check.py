@@ -1,23 +1,49 @@
 #!/usr/bin/env python3
-"""Check three lines of the go-live checklist from outside, the same way every time.
+r"""Check three lines of the go-live checklist from outside, the same way every time.
 
 Usage: golive_check.py HEALTH_URL [--expect SHA] [--repo OWNER/REPO] [--header NAME=ENV_VAR ...]
-                       [--key PATH] [--timeout SECONDS]
+                       [--loopback-answer FILE|-] [--key PATH] [--timeout SECONDS]
 
-HEALTH_URL is the app's health URL on its public route (https://app.example.com/healthz). Prints
-one line for each of the checklist's lines 1, 5 and 7, each PASS, MISSING, REFUSED or DOWN:
+HEALTH_URL is the app's health URL on its public route (https://app.example.com/healthz, or under a
+prefix on a hostname other services share: https://app.example.com/svc-1/healthz). Prints one line
+for each of the checklist's lines 1, 5 and 7, each PASS, MISSING, REFUSED or DOWN:
 
   1  health before sign-in   GET HEALTH_URL with no credentials. PASS when it answers 2xx and the
                              body reports a commit and a repo (and --repo, if given, is that repo).
+                             Where that is REFUSED, --loopback-answer can supply the answer read on
+                             the host instead (below); the line then ends "(read on the host, pasted)".
   5  public route            the route answers, and a client with no browser is let through: with
                              no credentials, or with the --header credentials the owner passed.
   7  running commit          the commit the health answer reports is --expect. Without --expect
-                             it is MISSING: nothing was compared.
+                             it is MISSING: nothing was compared. A 503 whose body reports the
+                             --expect commit and the repo is PASS, "degraded (HTTP 503)": the
+                             deploy is there, the app says one of its dependencies is not.
 
 REFUSED (HTTP 401 or 403, or a redirect to a sign-in page) and DOWN (HTTP 5xx, or no answer at all)
 are kept apart because their fixes differ: a refusal is an access policy or a credential, an outage
 is the service or the proxy in front of it. MISSING is anything else that is not there: no health
 path (404), no commit or repo in the answer, no route for the hostname, the wrong commit.
+
+A shared hostname. When HEALTH_URL has a path prefix (a path of two or more segments, such as
+/svc-1/healthz) and the route's answer is REFUSED or a 404, one more GET goes to a control path on
+the same hostname that no service can own: CONTROL_PREFIX plus the rest of the path after the first
+segment. It carries exactly the headers the route request carried, and no query. If the control is
+refused the same way (same status, and the same host in a redirect), the access layer answers
+before any route, so the refusal does not show whether the route exists: line 5 says so, and stays
+REFUSED. If the control is a 404 where the prefix is refused, the route exists and its policy turns
+the client away. A 404 on both is MISSING (no route for the prefix, or an app with no such path), and
+a 404 on the health path only is a routed prefix (line 1 then says what is missing). Without a
+prefix the old test stays: the health path against the root of the hostname.
+
+A pasted answer. --loopback-answer FILE (`-` for stdin) is the output of one command the owner ran
+on the host against the health path on loopback, `curl -sS -w '\nHTTP_STATUS %{http_code}\n' URL`:
+the body, then a line HTTP_STATUS and the status. It is read by the same code as a live answer
+(same commit and repo keys, same --repo and --expect comparison) and counts only where line 1 read
+from outside is REFUSED: a MISSING or DOWN from outside is never overridden, and a PASS from
+outside needs no paste. Line 7 reads it too, where nothing from outside answered. This script
+cannot check the other condition for accepting a paste, that the deploy tool and the tracker read
+health on the host or with a service credential: the skill's step 0 does. The file is only read:
+nothing is ever sent to a loopback address.
 
 The commit is read exactly as deploy_state.py reads it (the copy beside this file): the field --key
 names, otherwise the first of its COMMIT_KEYS. The repo is read from a `repo` or `repository` field
@@ -69,6 +95,12 @@ ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # A same-host redirect whose path says this is a sign-in step.
 SIGN_IN = re.compile(r"(?:^|/)(?:log-?in|sign-?in|auth(?:orize)?|sso|oauth2?|sessions?)(?=/|\.|$)", re.I)
 LABEL = {1: "health before sign-in", 5: "public route", 7: "running commit"}
+# The control request's first path segment. No service can own it: it says what it is, and a real
+# service would have to be named this on purpose.
+CONTROL_PREFIX = "/golive-control-no-such-service/"
+# The last line of the pasted answer: the status curl's -w printed after the body.
+PASTE_STATUS = re.compile(r"^[ \t]*HTTP_STATUS[ \t]+(\d{3})[ \t]*$", re.M)
+PASTED = "(read on the host, pasted)"
 
 Fetch = Callable[[str, float, dict[str, str]], Response]
 
@@ -90,8 +122,9 @@ def fetch(url: str, timeout: float, headers: dict[str, str]) -> Response:
 class Answer:
     """What one GET came back with: a response, or the reason there was none."""
 
-    def __init__(self, resp: Response | None = None, error: BaseException | None = None) -> None:
-        self.resp, self.error = resp, error
+    def __init__(self, resp: Response | None = None, error: BaseException | None = None,
+                 pasted: bool = False) -> None:
+        self.resp, self.error, self.pasted = resp, error, pasted
 
 
 def ask(get: Fetch, url: str, timeout: float, headers: dict[str, str]) -> Answer:
@@ -104,6 +137,35 @@ def ask(get: Fetch, url: str, timeout: float, headers: dict[str, str]) -> Answer
 def _no_dns(err: BaseException | None) -> bool:
     reason = err.reason if isinstance(err, urllib.error.URLError) else err
     return isinstance(reason, socket.gaierror)
+
+
+def split_prefix(path: str) -> tuple[str, str] | None:
+    """(prefix, rest) for a path of two or more segments (`/svc-1/healthz`: `svc-1`, `healthz`); None
+    for one segment, or a prefix with nothing after it, where the whole path may be the health path."""
+    first, sep, rest = path.lstrip("/").partition("/")
+    return (first, rest) if first and sep and rest else None
+
+
+def control_url(parts: urllib.parse.SplitResult, rest: str) -> str:
+    return f"{parts.scheme}://{parts.netloc}{CONTROL_PREFIX}{rest}"
+
+
+def refusal(url: str, ans: Answer, timeout: float) -> tuple[int, str | None] | None:
+    """What a refusal looks like, to compare two of them: (status, the host a redirect points at).
+    None when the answer is not a refusal."""
+    if ans.resp is None or status_word(url, ans, timeout)[0] != "REFUSED":
+        return None
+    loc = ans.resp.headers.get("Location") or ans.resp.headers.get("location") or ""
+    host = urllib.parse.urlsplit(urllib.parse.urljoin(url, loc)).hostname if 300 <= ans.resp.status < 400 else None
+    return ans.resp.status, host
+
+
+def parse_paste(text: str) -> tuple[Answer | None, str]:
+    """(the pasted answer, why not). The status is the last HTTP_STATUS line; the body is what is above it."""
+    found = list(PASTE_STATUS.finditer(text))
+    if not found:
+        return None, "the paste has no HTTP_STATUS line: it must be the whole output of the command in the owner's block"
+    return Answer(resp=Response(int(found[-1].group(1)), text[:found[-1].start()], {}), pasted=True), ""
 
 
 def redirect(url: str, resp: Response) -> tuple[str, str]:
@@ -164,7 +226,7 @@ def repo_from_body(body: str) -> str | None:
     return None
 
 
-def line_one(url: str, ans: Answer, opts: argparse.Namespace) -> tuple[str, str]:
+def line_one(url: str, ans: Answer, opts: argparse.Namespace, where: str = "before sign-in") -> tuple[str, str]:
     if ans.resp is None or not 200 <= ans.resp.status < 300:
         word, why = status_word(url, ans, opts.timeout)
         return word, why
@@ -178,11 +240,34 @@ def line_one(url: str, ans: Answer, opts: argparse.Namespace) -> tuple[str, str]
     elif opts.repo and repo.lower() != opts.repo.lower():
         gaps.append(f"reports repo {repo}, not {opts.repo}: the route may lead to another app")
     if gaps:
-        return "MISSING", f"HTTP {ans.resp.status} before sign-in, but " + "; ".join(gaps)
-    return "PASS", f"answers before sign-in with commit {commit[:7]}, repo {repo}"
+        return "MISSING", f"HTTP {ans.resp.status} {where}, but " + "; ".join(gaps)
+    return "PASS", f"answers {where} with commit {commit[:7]}, repo {repo}"
 
 
-def line_five(url: str, ans: Answer, root: Answer | None, creds: list[str], opts: argparse.Namespace) -> tuple[str, str]:
+def line_one_pasted(url: str, outside: tuple[str, str], pasted: Answer | None, problem: str,
+                    opts: argparse.Namespace) -> tuple[str, str]:
+    """Line 1 from the answer read on the host, where the reading from outside was a refusal."""
+    if pasted is None:
+        return "MISSING", f"{outside[1]}; on the host, {problem} {PASTED}"
+    word, why = line_one(url, pasted, opts, where="on the host")
+    return word, f"from outside, {outside[1]}; on the host, {why} {PASTED}"
+
+
+def _control_note(url: str, ans: Answer, control: Answer, opts: argparse.Namespace) -> str:
+    """How a refused route answer compares with the control request's, in words."""
+    if control.resp is None:
+        return f"; the control path (one no service can own) got no answer: {deploy_state.unreachable_reason(control.error, opts.timeout)}"
+    if refusal(url, ans, opts.timeout) == refusal(url, control, opts.timeout):
+        return ("; a path no service can own is refused the same way, so the access layer answers before any route "
+                "and this refusal does not show whether the route exists")
+    if control.resp.status == 404:
+        return ("; a path no service can own is a 404 where this prefix is refused, so the route exists "
+                "and its policy turns this client away")
+    return f"; a path no service can own answered HTTP {control.resp.status}, not the same refusal: the refusal is specific to this prefix"
+
+
+def line_five(url: str, ans: Answer, root: Answer | None, control: Answer | None, creds: list[str],
+              opts: argparse.Namespace) -> tuple[str, str]:
     how = f"with the {', '.join(creds)} header{'s' if len(creds) > 1 else ''}" if creds else "with no credentials"
     if ans.resp is None:
         if _no_dns(ans.error):
@@ -191,6 +276,16 @@ def line_five(url: str, ans: Answer, root: Answer | None, creds: list[str], opts
     s = ans.resp.status
     if 200 <= s < 300:
         return "PASS", f"the route reaches the app and lets a client with no browser through, {how}"
+    if s == 404 and control is not None:
+        # A shared hostname: its root belongs to no one service, so the control path is the comparison.
+        if control.resp is None:
+            word, why = status_word(url, control, opts.timeout)
+            return word, f"the health path is a 404 and the control path (one no service can own) gave {why}"
+        if control.resp.status == 404:
+            return "MISSING", ("the health path and a path no service can own are both 404: no route for this prefix "
+                               f"(the proxy's catch-all), or an app with no such path ({how})")
+        return "PASS", (f"the prefix is routed (a path no service can own answered HTTP {control.resp.status}, "
+                        f"the health path 404), {how}; the health path is not there (line 1)")
     if s == 404 and root is not None:
         if root.resp is not None and root.resp.status != 404:
             return "PASS", (f"the hostname is routed (its root answered HTTP {root.resp.status}), {how}; "
@@ -201,25 +296,46 @@ def line_five(url: str, ans: Answer, root: Answer | None, creds: list[str], opts
         return "MISSING", ("the health path and the root are both 404: no route for this hostname "
                            "(the proxy's catch-all), or an app with neither path")
     word, why = status_word(url, ans, opts.timeout)
+    if word == "REFUSED" and control is not None:
+        why += _control_note(url, ans, control, opts)
     return word, f"{why} ({how})"
 
 
-def line_seven(url: str, answers: list[Answer], opts: argparse.Namespace) -> tuple[str, str]:
-    ok = [a for a in answers if a.resp is not None and 200 <= a.resp.status < 300]
+def degraded(a: Answer, opts: argparse.Namespace) -> str | None:
+    """The commit of a 503 that is a deployed, degraded app: its body parses, the commit is --expect,
+    and it names the repo (--repo, if given). None for any other 503."""
+    if a.resp is None or a.resp.status != 503 or not opts.expect:
+        return None
+    commit, _ = deploy_state.commit_from_body(a.resp.body, opts.key)
+    repo = repo_from_body(a.resp.body)
+    if commit and repo and deploy_state.same(commit, opts.expect) and (not opts.repo or repo.lower() == opts.repo.lower()):
+        return commit
+    return None
+
+
+def line_seven(url: str, answers: list[Answer], opts: argparse.Namespace, pasted: Answer | None = None) -> tuple[str, str]:
+    pool = answers + ([pasted] if pasted is not None else [])
+    ok = [a for a in pool if a.resp is not None and 200 <= a.resp.status < 300]
     if not ok:
+        for a in pool:
+            if commit := degraded(a, opts):
+                return "PASS", (f"running {commit[:7]}, the expected commit, degraded (HTTP 503): "
+                                f"deployed, but the app reports it is not fully up{' ' + PASTED if a.pasted else ''}")
         return status_word(url, answers[-1], opts.timeout)
-    running = None
+    running, why, src = None, "", ok[0]
     for a in ok:
         running, why = deploy_state.commit_from_body(a.resp.body, opts.key)
         if running:
+            src = a
             break
+    tail = f" {PASTED}" if src.pasted else ""
     if not running:
-        return "MISSING", f"the health answer reports no commit to compare ({why})"
+        return "MISSING", f"the health answer reports no commit to compare ({why}){tail}"
     if not opts.expect:
-        return "MISSING", f"running {running[:7]}, compared with nothing: give --expect with the merged commit"
+        return "MISSING", f"running {running[:7]}, compared with nothing: give --expect with the merged commit{tail}"
     if deploy_state.same(running, opts.expect):
-        return "PASS", f"running {running[:7]}, the expected commit"
-    return "MISSING", f"running {running[:7]}, expected {opts.expect[:7]}"
+        return "PASS", f"running {running[:7]}, the expected commit{tail}"
+    return "MISSING", f"running {running[:7]}, expected {opts.expect[:7]}{tail}"
 
 
 def _loopback(host: str | None) -> bool:
@@ -257,6 +373,8 @@ def main(argv: list[str] | None = None, *, fetch: Fetch = fetch) -> int:
     ap.add_argument("--repo", metavar="OWNER/REPO", help="the repo the health answer should name")
     ap.add_argument("--header", action="append", default=[], metavar="NAME=ENV_VAR",
                     help="send header NAME with the value of environment variable ENV_VAR (line 5 and 7 only)")
+    ap.add_argument("--loopback-answer", metavar="FILE", help="the output of the owner's loopback command, read from FILE "
+                    "or stdin (-): used for lines 1 and 7 only where line 1 is REFUSED from outside; never connects")
     ap.add_argument("--key", help="dotted path of the commit field in the JSON body")
     ap.add_argument("--timeout", type=float, default=10.0)
     try:
@@ -279,6 +397,16 @@ def main(argv: list[str] | None = None, *, fetch: Fetch = fetch) -> int:
         problem = "--timeout must be more than 0"
     headers, cred_problem = credentials(opts.header, opts.url)
     problem = problem or cred_problem
+    paste_text = None
+    if not problem and opts.loopback_answer:
+        try:
+            if opts.loopback_answer == "-":
+                paste_text = sys.stdin.read(1 << 20)
+            else:
+                with open(opts.loopback_answer, encoding="utf-8", errors="replace") as f:
+                    paste_text = f.read(1 << 20)
+        except OSError as e:
+            problem = f"--loopback-answer: cannot read {opts.loopback_answer}: {e.strerror or type(e).__name__}"
     if problem:
         print(f"usage: {problem}", file=sys.stderr)
         return USAGE
@@ -290,17 +418,34 @@ def main(argv: list[str] | None = None, *, fetch: Fetch = fetch) -> int:
     if headers:
         route = ask(fetch, url, opts.timeout, headers)
         answers.append(route)
-    root = None
-    if route.resp is not None and route.resp.status == 404:
+    root = control = None
+    split = split_prefix(parts.path)
+    if route.resp is not None and route.resp.status == 404 and not split:
         root = ask(fetch, f"{parts.scheme}://{parts.netloc}/", opts.timeout, headers)
+    elif split and route.resp is not None and (route.resp.status == 404 or refusal(url, route, opts.timeout)):
+        # Same host, same headers as the route request, a path no service can own.
+        control = ask(fetch, control_url(parts, split[1]), opts.timeout, headers)
 
+    one = line_one(url, anon, opts)
+    pasted, notes = None, []
+    if paste_text is not None:
+        pasted, problem = parse_paste(paste_text)
+        if one[0] == "REFUSED":
+            one = line_one_pasted(url, one, pasted, problem, opts)
+        else:
+            pasted = None
+            notes.append("--loopback-answer not used: " + (
+                "line 1 read from outside" if one[0] == "PASS" else
+                f"line 1 is {one[0]} from outside, and a paste never overrides that"))
     results = {
-        1: line_one(url, anon, opts),
-        5: line_five(url, route, root, list(headers), opts),
-        7: line_seven(url, answers, opts),
+        1: one,
+        5: line_five(url, route, root, control, list(headers), opts),
+        7: line_seven(url, answers, opts, pasted),
     }
     for n, (word, why) in results.items():
         print(f"{n} {word:<8} {LABEL[n]}: {why}")
+    for note in notes:
+        print(f"  {note}")
     print(f"  {parts._replace(query='', fragment='').geturl()}")
     return max(EXIT[w] for w, _ in results.values())
 
