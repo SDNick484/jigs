@@ -7,6 +7,8 @@ import io
 import json
 import os
 import socket
+import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -305,9 +307,284 @@ class Usage(unittest.TestCase):
             err = self.check("https://app.example.com/healthz", "--header", "X-Token=GOLIVE_UNSET")
         self.assertIn("GOLIVE_UNSET", err)
 
+    def test_an_unreadable_loopback_answer_is_a_usage_error(self) -> None:
+        err = self.check("https://app.example.com/healthz", "--loopback-answer", "/nonexistent-dir/answer.txt")
+        self.assertIn("--loopback-answer", err)
+
     def test_a_header_value_is_never_taken_from_the_command_line(self) -> None:
         err = self.check("https://app.example.com/healthz", "--header", f"X-Token={SECRET}!")
         self.assertNotIn(SECRET, err)
+
+
+PREFIXED = "/svc-1/healthz"
+CONTROL = golive_check.CONTROL_PREFIX + "healthz"
+LOGIN_HOST = "https://signin.example.com/login/app.example.com?token=" + SECRET
+
+
+def paths(server: Server) -> list[str]:
+    return [p for _, p, _ in server.seen]
+
+
+class Degraded(unittest.TestCase):
+    def test_a_503_with_the_expected_commit_and_repo_is_a_deployed_degraded_app(self) -> None:
+        body = {"status": "degraded", "commit": HEAD, "repo": REPO, "note": MARK}
+        with Server({"/healthz": (503, body, {"Set-Cookie": SECRET})}) as s:
+            code, out, _ = run(f"{s.base}/healthz", "--expect", HEAD, "--repo", REPO)
+        self.assertEqual(lines(out), {1: "DOWN", 5: "DOWN", 7: "PASS"})
+        self.assertIn("degraded (HTTP 503)", out)
+        self.assertIn("running ddddddd", out)
+        self.assertNotIn(MARK, out)
+        self.assertNotIn(SECRET, out)
+        self.assertEqual(code, 3)  # line 1 and line 5 keep their own reading
+
+    def test_a_503_with_another_commit_is_down(self) -> None:
+        with Server({"/healthz": (503, {"commit": OLD, "repo": REPO}, {})}) as s:
+            _, out, _ = run(f"{s.base}/healthz", "--expect", HEAD)
+        self.assertEqual(lines(out)[7], "DOWN")
+
+    def test_a_503_with_no_body_or_no_usable_body_is_down(self) -> None:
+        for body in ("", "<html>maintenance</html>", {"status": "degraded"}, {"commit": HEAD}):
+            with self.subTest(body=body), Server({"/healthz": (503, body, {})}) as s:
+                _, out, _ = run(f"{s.base}/healthz", "--expect", HEAD)
+                self.assertEqual(lines(out)[7], "DOWN")
+
+    def test_a_503_of_another_repo_is_down(self) -> None:
+        with Server({"/healthz": (503, {"commit": HEAD, "repo": "owner/other"}, {})}) as s:
+            _, out, _ = run(f"{s.base}/healthz", "--expect", HEAD, "--repo", REPO)
+        self.assertEqual(lines(out)[7], "DOWN")
+
+    def test_a_503_is_down_with_nothing_to_compare_it_with(self) -> None:
+        with Server({"/healthz": (503, {"commit": HEAD, "repo": REPO}, {})}) as s:
+            _, out, _ = run(f"{s.base}/healthz")
+        self.assertEqual(lines(out)[7], "DOWN")
+
+    def test_every_other_5xx_with_the_expected_commit_stays_down(self) -> None:
+        for status in (500, 502, 504):
+            with self.subTest(status=status), Server({"/healthz": (status, {"commit": HEAD, "repo": REPO}, {})}) as s:
+                _, out, _ = run(f"{s.base}/healthz", "--expect", HEAD)
+                self.assertEqual(lines(out)[7], "DOWN")
+
+
+class SharedHostname(unittest.TestCase):
+    """A health path under a prefix, on a hostname other services use."""
+
+    def test_refused_both_ways_says_the_refusal_shows_nothing_about_the_route(self) -> None:
+        with Server({PREFIXED: (401, MARK, {}), CONTROL: (401, MARK, {})}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}?x=1", "--expect", HEAD)
+        self.assertEqual(lines(out), {1: "REFUSED", 5: "REFUSED", 7: "REFUSED"})
+        self.assertIn("does not show whether the route exists", out)
+        self.assertEqual(code, 2)
+        self.assertEqual(paths(s), [PREFIXED + "?x=1", CONTROL])  # the control carries no query
+        self.assertEqual([m for m, _, _ in s.seen], ["GET", "GET"])
+        self.assertNotIn(MARK, out)
+
+    def test_a_redirect_to_the_same_sign_in_host_both_ways_is_the_same_refusal(self) -> None:
+        both = (302, "", {"Location": LOGIN_HOST})
+        with Server({PREFIXED: both, CONTROL: both}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}")
+        self.assertEqual(lines(out)[5], "REFUSED")
+        self.assertIn("does not show whether the route exists", out)
+        self.assertNotIn(SECRET, out)
+        self.assertEqual(paths(s), [PREFIXED, CONTROL])  # the sign-in page is never asked
+
+    def test_a_refusal_the_control_does_not_share_is_a_refusal_of_this_prefix(self) -> None:
+        for control in ((404, "", {}), (302, "", {"Location": "https://other.example.com/x"})):
+            with self.subTest(control=control[0]), Server({PREFIXED: (401, "", {}), CONTROL: control}) as s:
+                code, out, _ = run(f"{s.base}{PREFIXED}")
+                self.assertEqual(lines(out)[5], "REFUSED")
+                self.assertNotIn("does not show whether the route exists", out)
+                self.assertEqual(code, 2)
+
+    def test_the_control_carries_what_the_real_request_carried_and_nothing_else(self) -> None:
+        with Server({PREFIXED: (401, "", {}), CONTROL: (401, "", {})}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}", "--header", "X-Service-Token=GOLIVE_TOKEN",
+                               env={"GOLIVE_TOKEN": SECRET})
+        self.assertEqual(paths(s), [PREFIXED, PREFIXED, CONTROL])
+        anon, real, control = (h for _, _, h in s.seen)
+        self.assertNotIn("X-Service-Token", anon)
+        self.assertEqual(control, {**real, "Host": control["Host"]})
+        self.assertEqual(control["X-Service-Token"], SECRET)
+        self.assertEqual(lines(out), {1: "REFUSED", 5: "REFUSED", 7: "REFUSED"})
+        self.assertIn("X-Service-Token header", out)
+        self.assertIn("does not show whether the route exists", out)
+        self.assertNotIn(SECRET, out)
+
+    def test_with_credentials_a_404_on_both_is_a_missing_route(self) -> None:
+        def gate(status):
+            return lambda h: (404, "", {}) if h.get("X-Service-Token") == SECRET else (status, "", {})
+        with Server({PREFIXED: gate(401), CONTROL: gate(401)}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}", "--header", "X-Service-Token=GOLIVE_TOKEN",
+                               env={"GOLIVE_TOKEN": SECRET})
+        self.assertEqual(lines(out)[1], "REFUSED")
+        self.assertEqual(lines(out)[5], "MISSING")
+        self.assertIn("no route for this prefix", out)
+
+    def test_with_credentials_a_route_that_answers_is_a_pass_and_needs_no_control(self) -> None:
+        def route(h):
+            return healthy() if h.get("X-Service-Token") == SECRET else (401, "", {})
+        with Server({PREFIXED: route}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}", "--expect", HEAD, "--header", "X-Service-Token=GOLIVE_TOKEN",
+                               env={"GOLIVE_TOKEN": SECRET})
+        self.assertEqual(lines(out), {1: "REFUSED", 5: "PASS", 7: "PASS"})
+        self.assertEqual(paths(s), [PREFIXED, PREFIXED])
+
+    def test_with_credentials_the_app_refusing_them_where_the_layer_admits_them_is_refused(self) -> None:
+        def admitted(h):
+            return (401, "", {}) if h.get("X-Service-Token") == SECRET else (302, "", {"Location": LOGIN_HOST})
+        with Server({PREFIXED: admitted}) as s:  # the control path is a 404 from the router, with the credential
+            code, out, _ = run(f"{s.base}{PREFIXED}", "--header", "X-Service-Token=GOLIVE_TOKEN",
+                               env={"GOLIVE_TOKEN": SECRET})
+        self.assertEqual(lines(out)[5], "REFUSED")
+        self.assertIn("the route exists", out)
+
+    def test_a_prefixed_404_is_compared_with_the_control_not_the_root(self) -> None:
+        with Server({"/": (200, "<html>another service</html>", {})}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}", "--expect", HEAD)
+        self.assertEqual(lines(out), {1: "MISSING", 5: "MISSING", 7: "MISSING"})
+        self.assertEqual(paths(s), [PREFIXED, CONTROL])
+
+    def test_a_prefix_that_answers_differently_from_the_control_is_routed(self) -> None:
+        with Server({CONTROL: (200, "<html>catch-all</html>", {})}) as s:
+            code, out, _ = run(f"{s.base}{PREFIXED}")
+        self.assertEqual(lines(out)[5], "PASS")
+        self.assertEqual(lines(out)[1], "MISSING")
+
+    def test_a_deeper_path_keeps_its_shape_under_the_control_prefix(self) -> None:
+        with Server({}) as s:
+            run(f"{s.base}/svc-1/api/healthz")
+        self.assertEqual(paths(s), ["/svc-1/api/healthz", golive_check.CONTROL_PREFIX + "api/healthz"])
+
+    def test_no_control_request_without_a_prefix(self) -> None:
+        for path in ("/healthz", "/svc-1/", "/"):
+            with self.subTest(path=path), Server({path: (401, "", {})}) as s:
+                code, out, _ = run(f"{s.base}{path}")
+                self.assertEqual(lines(out)[5], "REFUSED")
+                self.assertEqual(paths(s), [path])
+
+    def test_no_control_request_when_the_route_answers(self) -> None:
+        with Server({PREFIXED: healthy()}) as s:
+            code, _, _ = run(f"{s.base}{PREFIXED}", "--expect", HEAD)
+        self.assertEqual(code, 0)
+        self.assertEqual(paths(s), [PREFIXED])
+
+    def test_the_control_prefix_is_synthetic_and_generic(self) -> None:
+        self.assertTrue(golive_check.CONTROL_PREFIX.startswith("/golive-control-"))
+        self.assertTrue(golive_check.CONTROL_PREFIX.endswith("/"))
+
+
+def paste(commit: str | None = HEAD, repo: str | None = REPO, status: int = 200, extra: dict | None = None) -> str:
+    body = {"status": "ok", **({"commit": commit} if commit else {}), **({"repo": repo} if repo else {}), **(extra or {})}
+    return json.dumps(body) + f"\nHTTP_STATUS {status}\n"
+
+
+class PastedAnswer(unittest.TestCase):
+    """The owner's loopback paste, read by the same code as a live answer."""
+
+    def go(self, text: str, *argv: str, routes: dict | None = None) -> tuple[int, str, str, Server]:
+        with tempfile.TemporaryDirectory() as tmp, Server(routes if routes is not None else {PREFIXED: (401, "", {})}) as s:
+            f = Path(tmp) / "loopback.txt"
+            f.write_text(text)
+            code, out, err = run(f"{s.base}{PREFIXED}", "--loopback-answer", str(f), *argv)
+        return code, out, err, s
+
+    def test_a_good_paste_passes_line_one_and_says_it_was_read_on_the_host(self) -> None:
+        code, out, _, _ = self.go(paste(extra={"note": MARK}), "--expect", HEAD, "--repo", REPO)
+        self.assertEqual(lines(out), {1: "PASS", 5: "REFUSED", 7: "PASS"})
+        self.assertRegex(out, r"(?m)^1 PASS .*\(read on the host, pasted\)$")
+        self.assertRegex(out, r"(?m)^7 PASS .*\(read on the host, pasted\)$")
+        self.assertIn("commit ddddddd, repo owner/repo", out)
+        self.assertNotIn(MARK, out)
+        self.assertEqual(code, 2)  # line 5 is still a refusal from outside
+
+    def test_the_paste_is_read_with_the_same_keys_as_a_live_answer(self) -> None:
+        text = json.dumps({"build": {"git_sha": HEAD}, "repository": f"https://github.com/{REPO}.git"}) + "\nHTTP_STATUS 200\n"
+        _, out, _, _ = self.go(text, "--expect", HEAD)
+        self.assertEqual(lines(out)[1], "PASS")
+        text = json.dumps({"build": {"rev": HEAD}, "repo": REPO}) + "\nHTTP_STATUS 200"
+        _, out, _, _ = self.go(text, "--key", "build.rev")
+        self.assertEqual(lines(out)[1], "PASS")
+
+    def test_no_commit_is_missing(self) -> None:
+        _, out, _, _ = self.go(paste(commit=None), "--expect", HEAD)
+        self.assertEqual(lines(out)[1], "MISSING")
+        self.assertIn("no commit", out)
+        self.assertIn("(read on the host, pasted)", out)
+
+    def test_no_repo_is_missing(self) -> None:
+        _, out, _, _ = self.go(paste(repo=None))
+        self.assertEqual(lines(out)[1], "MISSING")
+        self.assertIn("no repo", out)
+
+    def test_another_repo_is_missing(self) -> None:
+        _, out, _, _ = self.go(paste(repo="owner/other"), "--repo", REPO)
+        self.assertEqual(lines(out)[1], "MISSING")
+        self.assertIn("another app", out)
+
+    def test_another_commit_than_expect_is_missing_on_line_seven(self) -> None:
+        _, out, _, _ = self.go(paste(commit=OLD), "--expect", HEAD)
+        self.assertEqual(lines(out)[1], "PASS")
+        self.assertEqual(lines(out)[7], "MISSING")
+        self.assertIn("running aaaaaaa, expected ddddddd", out)
+
+    def test_a_paste_with_no_status_line_is_missing(self) -> None:
+        _, out, _, _ = self.go(json.dumps({"commit": HEAD, "repo": REPO}))
+        self.assertEqual(lines(out)[1], "MISSING")
+        self.assertIn("HTTP_STATUS", out)
+
+    def test_a_pasted_refusal_or_outage_is_not_a_pass(self) -> None:
+        _, out, _, _ = self.go(paste(status=401))
+        self.assertEqual(lines(out)[1], "REFUSED")
+        _, out, _, _ = self.go(paste(status=500))
+        self.assertEqual(lines(out)[1], "DOWN")
+
+    def test_a_pasted_503_with_the_expected_commit_is_a_degraded_deploy_on_line_seven_only(self) -> None:
+        _, out, _, _ = self.go(paste(status=503), "--expect", HEAD)
+        self.assertEqual(lines(out), {1: "DOWN", 5: "REFUSED", 7: "PASS"})
+        self.assertIn("degraded (HTTP 503)", out)
+        self.assertIn("(read on the host, pasted)", out)
+
+    def test_a_paste_needs_a_refusal_from_outside(self) -> None:
+        good = paste()
+        with self.subTest("outside PASS"):
+            _, out, _, _ = self.go(good, routes={PREFIXED: healthy(commit=OLD)})
+            self.assertEqual(lines(out)[1], "PASS")
+            self.assertNotIn("pasted", out.split("--loopback-answer")[0])
+            self.assertIn("--loopback-answer not used", out)
+        with self.subTest("outside MISSING"):
+            code, out, _, _ = self.go(good, "--expect", HEAD, routes={})
+            self.assertEqual(lines(out), {1: "MISSING", 5: "MISSING", 7: "MISSING"})
+            self.assertIn("a paste never overrides", out)
+            self.assertEqual(code, 1)
+        with self.subTest("outside DOWN"):
+            code, out, _, _ = self.go(good, "--expect", HEAD, routes={PREFIXED: (500, "", {})})
+            self.assertEqual(lines(out), {1: "DOWN", 5: "DOWN", 7: "DOWN"})
+            self.assertEqual(code, 3)
+        with self.subTest("outside answers 404 on a routed host"):
+            _, out, _, _ = self.go(good, routes={CONTROL: (200, "x", {})})
+            self.assertEqual(lines(out)[1], "MISSING")
+
+    def test_stdin_is_read_for_a_dash(self) -> None:
+        with Server({PREFIXED: (401, "", {})}) as s, mock.patch.object(sys, "stdin", io.StringIO(paste())):
+            code, out, _ = run(f"{s.base}{PREFIXED}", "--loopback-answer", "-")
+        self.assertEqual(lines(out)[1], "PASS")
+
+    def test_nothing_is_ever_sent_to_a_loopback_address(self) -> None:
+        asked = []
+
+        def canned(url, timeout, headers):
+            asked.append(url)
+            return golive_check.Response(401, "", {})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "loopback.txt"
+            f.write_text(paste())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                golive_check.main(["https://app.example.com/svc-1/healthz", "--loopback-answer", str(f),
+                                   "--expect", HEAD], fetch=canned)
+        self.assertEqual(lines(out.getvalue())[1], "PASS")
+        self.assertEqual(asked, ["https://app.example.com/svc-1/healthz", "https://app.example.com" + CONTROL])
+        self.assertFalse([u for u in asked if "127." in u or "localhost" in u])
 
 
 class CopyOfDeployState(unittest.TestCase):

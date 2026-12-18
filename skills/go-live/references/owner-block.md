@@ -7,7 +7,7 @@ Every step this skill cannot take, in one block, in the order it has to happen. 
 1. **Repo changes, merged.** Health path with commit and repo (line 1), deploy manifest and release rehearsal (line 2), installer fixes (line 3), the data path named (line 4). They are pull requests, and they merge before the host sees anything: the first deploy should deploy them, not be followed by a second deploy for them.
 2. **Host preparation.** What the deploy tool's documentation says it needs from the host before a first deploy (a user, a directory, a registry entry, an allowance for its helper), and the backup or snapshot extended to the data path (line 4).
 3. **The route, then its access policy.** The route first, so the policy has something to attach to; the policy says how a client with no browser is admitted (line 5). A service credential, if one is needed, is made here and handed to the tracker and the deploy tool by the owner; its value never passes through the session.
-4. **The first deploy, by the deploy tool**, by commit hash (line 7).
+4. **The first deploy, by the deploy tool**, by commit hash (line 7). Where the access layer refuses the health path from outside, the loopback answer is asked here too, since the app answers nothing before this step (line 1).
 5. **The tracker entry**, with every field written out (line 6). After the first deploy, so its first probe finds the app up and its first reading means something.
 6. **The rollback rehearsal**, once there is a release to roll back to (line 8).
 
@@ -33,6 +33,13 @@ python3 <skill-dir>/scripts/golive_check.py https://app.example.com/healthz --re
 # paste: the deploy tool's record for the app, and
 python3 <skill-dir>/scripts/golive_check.py https://app.example.com/healthz --repo OWNER/REPO --expect <merged sha>
 
+# 4b. only where the access layer refuses the health path from outside (see the note below): on the host,
+#     as any user, after the first deploy, ask the health path on loopback, under the service's own prefix if it has one
+curl -sS -w '\nHTTP_STATUS %{http_code}\n' http://127.0.0.1:<port>/svc-1/healthz
+# paste: the whole output, into a file on the machine that runs golive_check.py, then
+python3 <skill-dir>/scripts/golive_check.py https://app.example.com/svc-1/healthz --repo OWNER/REPO \
+    --expect <merged sha> --loopback-answer <file>
+
 # 5. in the tracker: a new entry
 #    url https://app.example.com   host <host, as the rules file names it>   port <port>
 #    kind <kind>   probe path /healthz
@@ -42,5 +49,7 @@ python3 <skill-dir>/scripts/golive_check.py https://app.example.com/healthz --re
 <deploy tool's rollback command> <app>
 # paste: the commit before and after, and the health answer of <app> and of each service that depends on it
 ```
+
+The loopback command (4b) is in the block only when two things hold: `golive_check.py` read line 1 from outside as `REFUSED`, and step 0 found that the deploy tool and the tracker read health on the host or with a service credential. It asks `127.0.0.1` from the host itself, so it needs no credential (the handler answers before the app's own auth); it ends with a `HTTP_STATUS` line because the script reads the status from it. It does not replace a bypass the owner has chosen to make: with one, the script reads line 1 from outside and needs no paste. The paste must show the status, the commit, and the repo, and nothing in it is a secret (a health answer carries none; if the app puts one there, that is a finding).
 
 A step that needs a value nobody has (a port not yet chosen, a kind the tracker does not list) is written as a question at its place in the block, not guessed. A step the owner skips is reported as not done, with the line it leaves missing.
