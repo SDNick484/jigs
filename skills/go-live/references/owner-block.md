@@ -10,6 +10,7 @@ Every step this skill cannot take, in one block, in the order it has to happen. 
 4. **The first deploy, by the deploy tool**, by commit hash (line 7). Where the access layer refuses the health path from outside, the loopback answer is asked here too, since the app answers nothing before this step (line 1).
 5. **The tracker entry**, with every field written out (line 6). After the first deploy, so its first probe finds the app up and its first reading means something.
 6. **The rollback rehearsal**, once there is a release to roll back to (line 8).
+7. **Adding the service in its client**, only for a service used through a client (line 9). Last, after the rollback rehearsal's step is given: a rollback rehearsed while people are using the service is one they notice. Where line 8 is still missing because there is no second release, this step does not wait for it.
 
 ## Shape
 
@@ -48,6 +49,12 @@ python3 <skill-dir>/scripts/golive_check.py https://app.example.com/svc-1/health
 # 6. after the second release, on the host, as the deploy user: one rollback, then forward again
 <deploy tool's rollback command> <app>
 # paste: the commit before and after, and the health answer of <app> and of each service that depends on it
+
+# 7. only for a service used through a client: in the client's own settings, on whichever device you use it
+#    (not a host step). Add the service by its public URL including its path prefix, from line 5:
+#    https://app.example.com/svc-1/   (the app repo's README says where in the client this is done)
+#    The first connection signs you in through the access layer, from that client.
+# paste: the client's own listing for the service: its name, that it is connected, and the tools or their count
 ```
 
 The loopback command (4b) is in the block only when two things hold: `golive_check.py` read line 1 from outside as `REFUSED`, and step 0 found that the deploy tool and the tracker read health on the host or with a service credential. It asks `127.0.0.1` from the host itself, so it needs no credential (the handler answers before the app's own auth); it ends with a `HTTP_STATUS` line because the script reads the status from it. It does not replace a bypass the owner has chosen to make: with one, the script reads line 1 from outside and needs no paste. The paste must show the status, the commit, and the repo, and nothing in it is a secret (a health answer carries none; if the app puts one there, that is a finding).
