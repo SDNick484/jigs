@@ -1,8 +1,10 @@
-# The eight lines
+# The lines
+
+Eight apply to every app. A ninth applies only to a service that is used through a client that has to be configured with it.
 
 Each line says what it was learned from, what to read, what counts as a pass, and how it is usually missed. The names (the deploy tool, the tracker, the access layer, the distribution) are the ones step 0 of the skill read from the repo's rules file. Examples use `app.example.com`, `signin.example.com` for a sign-in page, and addresses in 192.0.2.0/24.
 
-A line's answer is one of: **pass** (read, and it holds), **missing** (read, and it does not), **refused** or **down** (asked over the network, and turned away or not answered), or **not read** (nobody could read it this run; say why). "Probably fine" is not one of them.
+A line's answer is one of: **pass** (read, and it holds), **missing** (read, and it does not), **refused** or **down** (asked over the network, and turned away or not answered), or **not read** (nobody could read it this run; say why). "Probably fine" is not one of them. Line 9 alone may answer **does not apply**, with the reason in one clause; lines 1 to 8 never do.
 
 ## What these come from
 
@@ -104,3 +106,24 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 **Under a shared hostname:** where nothing depends on the service, the rehearsal checks the service itself and the other services on the same hostname, since they share the route table: a rollback that touches the route or the access policy touches all of them.
 
 **Fix:** a host step for the owner, run once, after the second release if need be.
+
+## 9. The service is registered in its client, and the client lists what it offers
+
+**Applies only when** step 0 found that the service is reached through a client that has to be configured with it (the rules file or README says how it is added to a client; a remote MCP server is the usual case). For every other app the answer is **does not apply**, with the reason in one clause (for example, "a web app opened in a browser"), and the report counts lines out of eight, not nine. Why: for a web app the end of the list is a person opening the URL; for a service a client connects to there is one more step, and it is the one with no reminder anywhere. The deploy tool reports success, the tracker reads healthy, and the service has no users. It is also the only line that goes through the protocol the service speaks; every other line reads a health path, and `golive_check.py` stays GET only and does not speak that protocol.
+
+**Read:** one of these, in this order, and the report says which:
+- *the session's own tool list*, when the session is running in the client the service was registered in and that client shows the session its connected services: the service's tools are present, and their count is what the repo registers (a registry such as a `TOOL_NAMES` list, or the README's tool table). Reading the list is enough. The session never calls one of the tools to prove the line, since a call may change something;
+- *a paste from the owner*: the client's own listing for the service, with its name, that it is connected, and the tools or their count.
+
+**Pass:** the service is connected, and the tools listed are the ones the repo registers, as many as it registers (`svc_get_status` and the rest of the registry for `svc-1`, for example).
+
+**Missing, refused, down:**
+- registered and the tools did not load: **missing**, with what the client showed;
+- the client reports it could not connect: **refused** where it says a sign-in or permission error, **down** where it says a timeout or a 5xx, the same split `golive_check.py` makes;
+- a tool count that differs from the repo's: **missing**, naming both numbers. The client may be holding an older listing, or the route may lead to another service.
+
+**Order:** read last, and its step is last in the owner's block, after the rollback rehearsal's step is given. Why: a rollback rehearsed while people are using the service is one they notice. Where line 8 is still missing because there is no second release yet, line 9 does not wait for it, and the report says so.
+
+**Usually missed by:** a service that is deployed, routed, tracked and healthy and was never added in the client, so nobody can use it; a client that holds a listing from before the last release; a first connection that stops at the access layer's sign-in, because the client was added but never signed in.
+
+**Fix:** a step for the owner, in the client's settings (see `owner-block.md`). Never made by the session.
