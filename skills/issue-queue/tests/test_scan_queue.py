@@ -118,8 +118,10 @@ class FakeGh:
         raise self.absent(404)
 
 
-def prompt(number: int, body: str) -> dict:
-    return {"number": number, "title": f"Prompt: task {number}", "body": body, "state": "open", "labels": []}
+def prompt(number: int, body: str, association: str | None = "OWNER", login: str = "owner") -> dict:
+    issue = {"number": number, "title": f"Prompt: task {number}", "body": body, "state": "open", "labels": [],
+             "user": {"login": login}}
+    return issue if association is None else {**issue, "author_association": association}
 
 
 def scan(fake: FakeGh, *flags: str) -> str:
@@ -166,6 +168,30 @@ class DefaultBranch(unittest.TestCase):
     def test_builds_on_header_is_read(self):
         body = "**Runs after:** none\n**Builds on:** #1 (uses its schema)\n**Needs the owner:** no"
         self.assertEqual(scan_queue.HEADER["builds_on"].search(body).group(1).strip(), "#1 (uses its schema)")
+
+
+class Authors(unittest.TestCase):
+    """Anyone can open an issue on a public repository; only a collaborator's is a prompt to run."""
+
+    OUTSIDE = "**Needs the owner:** no\nText from outside, edits `other.py`."
+
+    def test_only_people_who_can_push_are_in_the_queue(self):
+        kinds = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None]
+        fake = FakeGh([prompt(n, BODY, kind) for n, kind in enumerate(kinds, 1)], tree={PLAN})
+        data = json.loads(scan(fake, "--json"))
+        self.assertEqual([r["number"] for r in data["prompts"]], [1, 2, 3])
+        self.assertEqual([o["number"] for o in data["prompts_from_outside"]], [4, 5, 6, 7])
+
+    def test_an_outside_prompt_is_named_and_its_text_is_not_printed(self):
+        fake = FakeGh([prompt(1, BODY), prompt(2, self.OUTSIDE, "NONE", "someone")], tree={PLAN})
+        out = scan(fake)
+        self.assertIn("owner/repo: 1 open prompt issue(s)", out)
+        self.assertIn("#2 has a Prompt: title but its author, someone, is not a collaborator", out)
+        self.assertNotIn("Text from outside", out)
+        self.assertNotIn("other.py", out)
+
+    def test_nothing_is_printed_when_every_author_is_trusted(self):
+        self.assertNotIn("not a collaborator", scan(FakeGh([prompt(1, BODY)], tree={PLAN})))
 
 
 class PullRequestBases(unittest.TestCase):
