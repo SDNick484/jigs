@@ -565,6 +565,10 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
             except Late:
                 capped = True
         page.wait_for_timeout(300)
+        try:
+            page.wait_for_function("() => true", timeout=opts.timeout * 1e3)  # evaluate() has no time limit of its own
+        except Late:
+            return {**out, "why": f"its script kept the page busy for {opts.timeout:g} s, so no number could be read"}
         rows = traffic.files()
         got = page.evaluate(READ, marker)
         blocked = []
@@ -1080,7 +1084,7 @@ def say_expected(cfg: dict[str, Any], opts: argparse.Namespace) -> None:
     seconds = routes * opts.samples * (opts.gap / 1e3 + 0.06) + len(pages) * loads * sum(LOAD_SECONDS.values())
     say(f"  expected: about {max(1, round(seconds))} s for {count(routes, 'route')} x {opts.samples} requests and "
         f"{count(len(pages), 'page')} x {count(loads * len(DEVICES), 'load')}")
-    if seconds > 75:
+    if seconds > 60:
         say("  that is longer than a minute because of the number of " + ("pages" if pages and loads else "routes")
             + ", which are loaded one at a time so they do not compete. --only PATH measures one")
 

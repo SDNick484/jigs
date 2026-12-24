@@ -717,6 +717,7 @@ class Pages(Bench):
             "/worker": page("<script>new Worker('/w.js');fetch('/from-worker')</script>"),
             "/w.js": (200, "fetch('/from-worker').then(r=>r.text())", {"Content-Type": "text/javascript"}),
             "/from-worker": (200, "y" * 50_000, {"Cache-Control": "no-store"}),
+            "/busy": page("<script>setTimeout(()=>{for(;;);},50)</script>"),
             "/last": page("last"),
         }
         with other, Server(routes) as s:
@@ -727,7 +728,7 @@ class Pages(Bench):
             with mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):  # what does not depend on the device
                 cls.code_desktop, cls.out_desktop = cls.measure(config, [
                     "/redirected", "/to-login", "/error", "/many", "/second-origin", "/no-paint", "/polls", "/part-broken",
-                    "/writes", "/worker"])
+                    "/writes", "/worker", "/busy"])
 
     @classmethod
     def measure(cls, config: Path, pages: list[str]) -> tuple[int, str]:
@@ -823,6 +824,11 @@ class Pages(Bench):
             self.assertIn("POST /api/seen", " ".join(row["doubts"]))
             self.assertIn("PUT /api/put", " ".join(row["doubts"]))
             self.assertIn("/beacon", " ".join(row["notes"]))
+
+    def test_a_page_whose_script_never_yields_does_not_hold_up_the_run(self) -> None:
+        for row in self.on("/busy"):
+            self.assertEqual(row["verdict"], "NOT MEASURED")
+            self.assertIn("busy", row["why"])
 
     def test_requests_made_by_a_worker_are_counted(self) -> None:
         for row in self.on("/worker"):
