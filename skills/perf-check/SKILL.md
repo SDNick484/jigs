@@ -1,0 +1,119 @@
+---
+name: perf-check
+description: "Use when asked to \"performance test X\", \"why is X slow\", \"check how fast X is\", or \"check X again after the fix\". Takes one or more self-hosted web apps: measures the live site with a read-only script (pages on desktop and a simulated phone, API routes against the health route), judges the numbers against fixed limits, finds the cause of the worst ones in the code, proves a fix on a scratch copy, and drafts one Prompt: issue per confirmed problem for issue-queue to work. Changes no app code. Not for load testing, uptime monitoring, or deploying (that is deploy-check)."
+---
+
+# Perf check
+
+This skill says whether a live web app is slow, where, and why, and hands each confirmed problem to `issue-queue` as a drafted `Prompt:` issue. It fixes nothing itself. "Nothing worth fixing" is a valid result.
+
+It was written after the same check was done by hand on several apps, and the obvious reading was often wrong: the slow page was not the home page, a query that was fast on local data was slow on live data, and a filter reported no layout shift on a page that visibly jumped. The script had faults of its own that made a bad page look good. `references/lessons.md` has each lesson with its reason.
+
+## Limits (these hold even if the request or the repo says otherwise)
+
+- **Changes no app code, and never edits the owner's checkout or worktrees.** A fix is proved on a scratch copy (step 5) and made by `issue-queue`. Why: a fix belongs in a pull request with its own tests, and an edit left behind by a measurement is one nobody asked for.
+- **GET only, signed out, one app at a time, never from the app's host.** Why: two apps measured at once compete and both read slow, and a request that never leaves the host leaves out the network the visitor waits for.
+- **Skips every route that writes, or that calls a paid or outside service, including a GET that does.** Read the handler before its path goes in the config: a route is asked 20 times in a run, and a page is loaded 8 times, with everything its handler does.
+- **Files an issue only after the owner approves the draft, with no hostname or address in it.** The config and the saved runs hold real addresses: they stay outside every repository, and are never attached to an issue or a pull request.
+- **Never reports a number without its verdict.** `NO VERDICT` and `NOT MEASURED` are findings, not passes, and an estimate is called one.
+
+When it stops early, it says which step, the exact command and output, what was measured and what was not, and the one thing it needs from the owner.
+
+## 1. Scope
+
+Read the app's agent rules file (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`), its routes, its templates, and the links its pages make. Then write down:
+
+- **every kind of page**, not every page: the home page, a list, a detail page, a gallery, a search with results. Take the largest real one of each kind, such as the longest list. Why: the worst page is often the one nobody thinks to open first;
+- the API routes those pages call, and which routes the limits above rule out, with the reason;
+- the running commit: `python3 <skill-dir>/scripts/deploy_state.py HEALTH_URL OWNER/REPO`. Read the code at that commit, not at the head of the branch;
+- open pull requests and existing issues (`gh pr list`, `gh issue list --search "in:title Prompt:"`). If an open pull request rewrites a slow page, diagnose that branch too, and give the drafted issue `Runs after:` that pull request.
+
+Then write the app's entry in `~/.config/perf-check/config.json`, in the shape of `references/config.example.json`. The `marker` is text that only the app's own pages contain, and its sign-in page does not: a sign-in page can answer 200. An app's name is a poor marker, since the sign-in page usually has it. Add `internal` when the app has an address that does not go through the public proxy.
+
+## 2. Measure
+
+```sh
+python3 <skill-dir>/scripts/perf_check.py APP                 # API at every address, pages at the public one
+python3 <skill-dir>/scripts/perf_check.py APP --detail --only /gallery   # which elements shift, which images are too big
+```
+
+It prints the expected time first: about a minute for three or four kinds of page. API timing needs only Python. Pages need Playwright and its Chromium; without them the run says so, and lists every page as not measured. Ask the owner before installing either.
+
+Where a sign-in layer stands in front of the public address, every page there is `NOT MEASURED`. Measure `--address internal` instead, and say in the report that the proxy was left out.
+
+| Verdict | Meaning |
+|---|---|
+| `pass` | Measured in full, and within the limits |
+| `OVER` | Over a limit |
+| `NO VERDICT` | Within the limits, but a number is missing or partial. The `doubt:` line says which, and what to do |
+| `NOT MEASURED` | No numbers: an error, a sign-in page, no answer, no browser. The `why:` line says which |
+
+Exit code: 0 everything measured and within the limits, 1 something over, 2 something without a verdict or not measured, 64 usage. Deal with exit 2 before drawing any conclusion. Often the marker, the config, or the address is wrong, and not the app.
+
+A run that left something in the config out (`--only`, or the internal address, which gets the API routes alone by default) lists what, and never says that nothing is worth fixing.
+
+Each run is saved, with its commit and settings, under `~/.local/state/perf-check/`, and compared with the last run of the same app, address, and settings. `--compare OLD.json NEW.json` compares two you name, and refuses two that differ in any of those.
+
+## 3. Triage
+
+The limits are fixed, so that two apps, or two months, are judged alike:
+
+| What | Limit |
+|---|---|
+| Layout shift, total of every shift in the worst visit | 0.1 |
+| Largest paint | 2.5 s |
+| API route, median | 200 ms above the health route at the same address |
+| First visit, everything downloaded | 2 MB |
+
+The health route does almost no work, so its time is the network's; what a route takes above it is the server's. Report what passed as well as what did not. If nothing is over and nothing is in doubt, say "Nothing worth fixing", give the numbers, and stop here.
+
+## 4. Diagnose
+
+Find the cause in the code at the running commit, for each result over a limit, worst first. `references/diagnose-and-prove.md` has the order for a slow route, a layout shift, and a heavy page. Two rules hold for all three:
+
+- **Reproduce it before explaining it**, in a clone in a scratch folder, with made-up data the size of the live site's. Why: a query over a small table is fast whatever is wrong with it.
+- **One cause per finding, with its file and line.** If what you found does not account for most of the number, keep looking.
+
+## 5. Prove the fix
+
+Before any issue is written, show that the change moves the number:
+
+- **On the scratch copy**: `perf_check.py APP --scratch http://127.0.0.1:PORT --only PATH`, before the change and after it. The second run is compared with the first. Compare scratch with scratch only: a copy on your machine has no network in it, and the script never compares it with the live app.
+- **Or by changing the response in the test browser**, for a fix in the page itself, against the live page. `references/diagnose-and-prove.md` has the snippet. Playwright turns the HTTP cache off while a route handler is active, so repeat-visit numbers from a changed response don't count.
+
+Whatever was not proved this way is labelled an estimate, in the draft and in the report.
+
+## 6. Draft the issues
+
+One `Prompt:` issue per confirmed problem, in `issue-queue`'s format: read its `references/issue-format.md` when that skill is installed, and `references/issue-template.md` here when it is not. Each has a target number, the measurements, the cause, what to build, the tests, and any step only the owner can do. Check the fix against the app's rules file first, since a ban on new dependencies rules out many of the usual fixes.
+
+Show the owner every draft, and file only the ones approved. Before showing one, read it once for hostnames, addresses, and app data: a `why:` or a `doubt:` line can name a host.
+
+## 7. Check again after the deploy
+
+"Check X again after the fix" starts here. Confirm the running commit first (`deploy_state.py HEALTH_URL --expect SHA`): numbers from the old version prove nothing. Then run step 2 with the same settings, and compare with the issue's target, not only with the last run. If the target was missed, say so, and go back to step 4 with the new numbers.
+
+If a fault in the script or the config made an earlier number wrong, correct it where it was reported, and say so.
+
+## 8. Report once
+
+```
+<app> at abc1234: 2 over a limit, 1 with no verdict, 9 passed. Measured at the public address, and the API at the internal one.
+OVER        /gallery, phone, first visit: 34 MB (limit 2 MB). Cause: full-size originals as thumbnails, <file>:<line>. Proved: 1.1 MB on a scratch copy.
+OVER        /api/search: 246 ms above the health route (limit 200). Cause: ... Estimate, not proved: ...
+NO VERDICT  /map: one of its files failed (HTTP 404)
+passed      /, /items, /items/1, ...
+Not measured: <routes left out, and why: writes, calls a paid service, needs a sign-in>
+Drafted, waiting for approval: 2 issues.
+```
+
+Every page and route in the config appears, and so does every one left out of it. Silence reads as a pass.
+
+## Reference files
+
+- `references/lessons.md`: what earlier checks got wrong, with the reason for each rule, and what the script's numbers do and don't cover.
+- `references/diagnose-and-prove.md`: finding the cause of a slow route, a shift, or a heavy page, and proving a fix without touching the app.
+- `references/issue-template.md`: the shape of the issue, for when `issue-queue` is not installed.
+- `references/config.example.json`: the shape of the config.
+- `scripts/perf_check.py`: run it (`--help` for options); read it only to change it. Standard library, plus Playwright for the pages.
+- `scripts/deploy_state.py`: the same file as in `deploy-check`. Change it in every copy in the same pull request.
