@@ -1,10 +1,10 @@
 # The lines
 
-Eight apply to every app. A ninth applies only to a service that is used through a client that has to be configured with it.
+Eight apply to every app. Line 9 applies only to a service that is used through a client that has to be configured with it, and line 10 only on a host with a log watcher.
 
 Each line says what it was learned from, what to read, what counts as a pass, and how it is usually missed. The names (the deploy tool, the tracker, the access layer, the distribution) are the ones step 0 of the skill read from the repo's rules file. Examples use `app.example.com`, `signin.example.com` for a sign-in page, and addresses in 192.0.2.0/24.
 
-A line's answer is one of: **pass** (read, and it holds), **missing** (read, and it does not), **refused** or **down** (asked over the network, and turned away or not answered), or **not read** (nobody could read it this run; say why). "Probably fine" is not one of them. Line 9 alone may answer **does not apply**, with the reason in one clause; lines 1 to 8 never do.
+A line's answer is one of: **pass** (read, and it holds), **missing** (read, and it does not), **refused** or **down** (asked over the network, and turned away or not answered), or **not read** (nobody could read it this run; say why). "Probably fine" is not one of them. Lines 9 and 10 alone may answer **does not apply**, with the reason in one clause; lines 1 to 8 never do.
 
 ## What these come from
 
@@ -109,7 +109,7 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 
 ## 9. The service is registered in its client, and the client lists what it offers
 
-**Applies only when** step 0 found that the service is reached through a client that has to be configured with it (the rules file or README says how it is added to a client; a remote MCP server is the usual case). For every other app the answer is **does not apply**, with the reason in one clause (for example, "a web app opened in a browser"), and the report counts lines out of eight, not nine. Why: for a web app the end of the list is a person opening the URL; for a service a client connects to there is one more step, and it is the one with no reminder anywhere. The deploy tool reports success, the tracker reads healthy, and the service has no users. It is also the only line that goes through the protocol the service speaks; every other line reads a health path, and `golive_check.py` stays GET only and does not speak that protocol.
+**Applies only when** step 0 found that the service is reached through a client that has to be configured with it (the rules file or README says how it is added to a client; a remote MCP server is the usual case). For every other app the answer is **does not apply**, with the reason in one clause (for example, "a web app opened in a browser"), and the report does not count the line. Why: for a web app the end of the list is a person opening the URL; for a service a client connects to there is one more step, and it is the one with no reminder anywhere. The deploy tool reports success, the tracker reads healthy, and the service has no users. It is also the only line that goes through the protocol the service speaks; every other line reads a health path, and `golive_check.py` stays GET only and does not speak that protocol.
 
 **Read:** one of these, in this order, and the report says which:
 - *the session's own tool list*, when the session is running in the client the service was registered in and that client shows the session its connected services: the service's tools are present, and their count is what the repo registers (a registry such as a `TOOL_NAMES` list, or the README's tool table). Reading the list is enough. The session never calls one of the tools to prove the line, since a call may change something;
@@ -122,8 +122,22 @@ A line's answer is one of: **pass** (read, and it holds), **missing** (read, and
 - the client reports it could not connect: **refused** where it says a sign-in or permission error, **down** where it says a timeout or a 5xx, the same split `golive_check.py` makes;
 - a tool count that differs from the repo's: **missing**, naming both numbers. The client may be holding an older listing, or the route may lead to another service.
 
-**Order:** read last, and its step is last in the owner's block, after the rollback rehearsal's step is given. Why: a rollback rehearsed while people are using the service is one they notice. Where line 8 is still missing because there is no second release yet, line 9 does not wait for it, and the report says so.
+**Order:** read last, after line 10, and its step is last in the owner's block, after the rollback rehearsal's step is given. Why: a rollback rehearsed while people are using the service is one they notice. Where line 8 is still missing because there is no second release yet, line 9 does not wait for it, and the report says so.
 
 **Usually missed by:** a service that is deployed, routed, tracked and healthy and was never added in the client, so nobody can use it; a client that holds a listing from before the last release; a first connection that stops at the access layer's sign-in, because the client was added but never signed in.
 
 **Fix:** a step for the owner, in the client's settings (see `owner-block.md`). Never made by the session.
+
+## 10. The watcher covers it
+
+**Applies only when** step 0 found a log watcher on the host: something that reads the services and logs there. The repo's rules file says whether there is one, what it is called, and how to list what it does not cover. On a host with none the answer is **does not apply**, "no watcher on this host", which is not a failure. A rules file that says nothing either way is not a "no": ask the owner. Why: an app can pass every other line (deployed, reachable, tracked, health-checked) with nothing reading its error log. A watcher that finds new apps by itself still asks the owner before watching them, so found is not watched.
+
+**Read:** the watcher's own read-only listing of what it does not cover (a dry run), made after the first deploy. The owner runs it on the host and pastes it, or the session runs it where the repo's rules give it a read-only way; the report says which. Set it against the app's services and logs from step 0, and where one of them is on the not-watched list, ask the owner whether that is deliberate. Where the listing leaves out the not-watched list, or does not look for one of the app's logs, the owner pastes those lines of the watcher's config too.
+
+**Pass:** nothing of this app's is listed. Every service it runs, and each log it writes, is in the watcher's config, or on its not-watched list and the owner says that is deliberate.
+
+**Missing:** a service or log of this app's is listed as not covered, or is on the not-watched list and the owner has not said it is meant to be.
+
+**Usually missed by:** an app that is healthy and tracked, so nobody thinks to look at the watcher; a listing made before the first deploy, which shows nothing of this app's because there is nothing yet to find; a second service from the same repo (a worker, a sidecar) left out when the first was added; a log in a file of the app's own that the watcher does not look for, so it is neither watched nor listed.
+
+**Fix:** a step for the owner on the host: the watcher's add step, or an entry on its not-watched list (see `owner-block.md`). The session never edits the watcher's config and never runs the add step.

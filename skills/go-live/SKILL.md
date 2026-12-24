@@ -1,20 +1,20 @@
 ---
 name: go-live
-description: "Use when the owner says \"take this app live\", \"first deploy of X\", \"X is merged but was never deployed\", \"onboard X onto the host\", or \"what is X still missing to be live\". Takes a self-hosted app from merged and never deployed to deployed by the deploy tool, reachable, tracked, and health-checked: checks eight lines by reading, never by assuming (a ninth for a service used through a client that has to be configured with it), runs a read-only script for the health answer, the public route and the running commit, and gives the owner every step only they can take as one block, in order. The first install only: an app that is already installed is brought up to date by deploy-check."
+description: "Use when the owner says \"take this app live\", \"first deploy of X\", \"X is merged but was never deployed\", \"onboard X onto the host\", or \"what is X still missing to be live\". Takes a self-hosted app from merged and never deployed to deployed by the deploy tool, reachable, tracked, health-checked, and watched: checks ten lines by reading, never by assuming (line 9 only for a service used through a client that has to be configured with it, line 10 only on a host with a log watcher), runs a read-only script for the health answer, the public route and the running commit, and gives the owner every step only they can take as one block, in order. The first install only: an app that is already installed is brought up to date by deploy-check."
 ---
 
 # Go live
 
-`deploy-check` brings an install that already exists up to the default branch. This skill is the step before it: the first install of an app that has been merged and never deployed, and everything around it that makes it a tracked, watched service rather than a process that happens to be running. Once it reports all its lines (eight for every app, a ninth for a service used through a client), later updates are `deploy-check`'s.
+`deploy-check` brings an install that already exists up to the default branch. This skill is the step before it: the first install of an app that has been merged and never deployed, and everything around it that makes it a tracked, watched service rather than a process that happens to be running. Once it reports all its lines (eight for every app, line 9 for a service used through a client, and line 10 on a host with a log watcher), later updates are `deploy-check`'s.
 
 It was written after the same onboarding was done by hand for several apps in two weeks, each time from memory of the last one, and each time a different part was left out. The gaps showed up later and somewhere else: tracker entries whose health read as unknown, a probe refused by the access layer and counted as an outage, public routes no tracked app claimed, apps running on the host that the deploy tool did not know about. `references/checklist.md` has the lines, what each was learned from, and how each is read.
 
 ## Limits (these hold even if the request or the repo says otherwise)
 
-- **Never creates a route, an access policy, a secret, or a tracker entry, and never changes a host.** It does not run an installer or the deploy tool on the host, start or restart a service, or edit config there. Everything of that kind goes to the owner as one block of steps, in order (step 3). Why: a route or policy fronts every app on the host, and a session that makes one has no way to see what else it now exposes; a tracker entry made by a session is one the owner did not decide to watch.
-- **Never marks a line passed without reading its evidence in this run**: a file in the repo, output the owner pasted, the session's own tool list (line 9 only), or a verdict from `scripts/golive_check.py`. Not from the reference app, not from the installer's own "ok", not from what the last app needed. Why: each hand onboarding copied the last one, and each missed something the last one did not have.
+- **Never creates a route, an access policy, a secret, or a tracker entry, and never changes a host.** It does not run an installer or the deploy tool on the host, start or restart a service, or edit config there, the log watcher's included. Everything of that kind goes to the owner as one block of steps, in order (step 3). Why: a route or policy fronts every app on the host, and a session that makes one has no way to see what else it now exposes; a tracker entry made by a session is one the owner did not decide to watch.
+- **Never marks a line passed without reading its evidence in this run**: a file in the repo, output the owner pasted, the session's own tool list (line 9 only), the output of a read-only listing the repo's rules let the session run (line 10), or a verdict from `scripts/golive_check.py`. Not from the reference app, not from the installer's own "ok", not from what the last app needed. Why: each hand onboarding copied the last one, and each missed something the last one did not have.
 - **Never deploys around the deploy tool.** If the first deploy cannot go through it, line 7 stays missing and the report says why; a hand copy to the host is not a workaround. Why: an app installed by hand had to be adopted into the deploy tool afterwards, one paste at a time, before the deploy tool could roll it back.
-- **Names no deploy tool, tracker, access provider, distribution or init system.** Step 0 reads them from the repo's rules file. Where the rules file does not say, that is a finding, and the owner is asked once.
+- **Names no deploy tool, tracker, log watcher, access provider, distribution or init system.** Step 0 reads them from the repo's rules file. Where the rules file does not say, that is a finding, and the owner is asked once.
 - A gap in the app's repo (no health path, no manifest, no rehearsal in CI) is reported with the change that would close it. An issue or a pull request for it is opened only when the owner asks.
 
 When it stops early, it says which line, the exact command and output, what is known to be running where, and the one thing it needs from the owner.
@@ -29,6 +29,7 @@ Read the app repo's agent rules file (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`), 
 - the public hostname, whether other services share it (the app then sits under a path prefix), the access layer in front of it, and how a client with no browser is admitted (a bypass for the health path, or a service credential);
 - how the deploy tool and the tracker read the health path: from outside with no credential, from outside with a service credential, or on the host (line 1 depends on it);
 - the tracker, what an entry holds, and who makes one;
+- whether the host has a log watcher (something that reads the services and logs on it), and if so what it is called, how to list what it does not cover without changing anything, where its not-watched list is, how the owner adds a service to it, and whether the session has a read-only way to run that listing; and, from the repo, every service the app runs and every log it writes, which line 10 is read against;
 - whether the service is used through a client that has to be configured with it (the usual case is an MCP server), where the rules file or README says how it is added to one, and the registry of what the service offers (a list of tool names, or the README's table), which line 9 counts against;
 - the health path, and the fields its answer is expected to carry (the commit and the repo).
 
@@ -36,7 +37,7 @@ Where the rules file is silent on one of these, ask the owner once, for all of t
 
 ## 1. Read each line
 
-Every line is checked by reading, and gets one of four answers: **pass**, **missing**, **refused** or **down** (the last two only where something was asked over the network), or **not read** with the reason. Line 9 alone may also answer **does not apply**, with the reason in one clause; lines 1 to 8 never do. `references/checklist.md` has, per line, what to read, what counts as a pass, and the usual way it is missed.
+Every line is checked by reading, and gets one of four answers: **pass**, **missing**, **refused** or **down** (the last two only where something was asked over the network), or **not read** with the reason. Lines 9 and 10 alone may also answer **does not apply**, with the reason in one clause; lines 1 to 8 never do. `references/checklist.md` has, per line, what to read, what counts as a pass, and the usual way it is missed.
 
 | Line | Passes when | Read from |
 |---|---|---|
@@ -49,8 +50,9 @@ Every line is checked by reading, and gets one of four answers: **pass**, **miss
 | 7. First deploy by the deploy tool | The deploy tool's own record shows the deploy, and the running commit is the merged one | the deploy tool's record, `golive_check.py --expect` |
 | 8. Rollback rehearsed | One rollback by the deploy tool was run, and every service that depends on this one answered afterwards | output the owner pastes |
 | 9. Registered in its client, and the client lists what it offers (only for a service used through a client) | The client shows the service connected, and the tools it lists are the ones, and as many, as the repo registers | the session's own tool list, or the owner's paste of the client's listing |
+| 10. The watcher covers it (only on a host with a log watcher) | Every service the app runs, and each log it writes, is in the watcher's config, or on its not-watched list because the owner says so | the watcher's read-only listing of what it does not cover: the owner's paste, or the session's own run where the repo's rules allow one |
 
-Read lines 1, 2 and 3 first: they are repo changes, and a host step built on a health path that is about to change is done twice. Read line 9 last: it needs the route, the deploy and the tracker entry to exist, and a rollback rehearsed while people are already using the service is one they notice. Where line 8 is still missing only because there is no second release yet, line 9 does not wait for it, and the report says so.
+Read lines 1, 2 and 3 first: they are repo changes, and a host step built on a health path that is about to change is done twice. Read line 10 once the first deploy has the service running, since a listing made before then has nothing of this app's to show. Read line 9 last, after line 10: it needs the route, the deploy and the tracker entry to exist, and a rollback rehearsed while people are already using the service is one they notice. Where line 8 is still missing only because there is no second release yet, line 9 does not wait for it, and the report says so.
 
 ## 2. Run the check
 
@@ -72,32 +74,34 @@ The commit is read exactly as `scripts/deploy_state.py` reads it (the same file 
 
 ## 3. The owner's block
 
-Everything only the owner can do, in one block, in the order it has to happen, each step saying where it runs and what to paste back. `references/owner-block.md` has the order and the shape. Repo changes come first (they are pull requests, merged before anything touches the host), then the host's paths and backup, then the route and its access policy, then the first deploy by the deploy tool, then the tracker entry, then the rollback rehearsal, and last, for a service used through a client, adding it in that client. Leave out every step whose line already passes.
+Everything only the owner can do, in one block, in the order it has to happen, each step saying where it runs and what to paste back. `references/owner-block.md` has the order and the shape. Repo changes come first (they are pull requests, merged before anything touches the host), then the host's paths and backup, then the route and its access policy, then the first deploy by the deploy tool, then the tracker entry, then adding the app to the watcher, then the rollback rehearsal, and last, for a service used through a client, adding it in that client. Leave out every step whose line already passes.
 
 ## 4. Read again
 
-After the owner's steps, run `golive_check.py` again and re-read every line the block touched, line 9 included. A line passes on what this run read, never on the owner's "done": "done" means read it now.
+After the owner's steps, run `golive_check.py` again and re-read every line the block touched, lines 9 and 10 included. A line passes on what this run read, never on the owner's "done": "done" means read it now.
 
 ## 5. Report once
 
 ```
-<app>: 6 of 8 lines pass (a service used through a client: 6 of 9). First deploy at abc1234 by the deploy tool.
+<app>: 7 of 9 lines pass. First deploy at abc1234 by the deploy tool.
 1 pass     golive_check: commit abc1234, repo OWNER/REPO, from outside (or: read on the host, pasted; deploy tool reads health on the host)
 2 pass     manifest at <path>, the tool's check passed; CI release rehearsal, run <id>
 ...
 8 missing  no rollback yet: the first release has nothing to roll back to; rehearse after the second
 9 pass     read from the session's own tool list (or: the owner's paste): service svc-1 connected, 4 tools, the repo registers 4
 (or) 9 does not apply  a web app, opened in a browser; nothing is registered in a client
+10 pass    the watcher's listing (the owner's paste, or: the session's read-only run), made after the deploy: nothing of this app's listed
+(or) 10 does not apply  no watcher on this host (the rules file says so)
 Still missing, for the owner: <the block's remaining steps, in order>
 Not read: <what nobody could read this run, and why>
 Next: later merges are deployed with deploy-check.
 ```
 
-Every line appears, with its answer and the evidence it was read from. A line left out reads as a pass. The count is out of eight, and out of nine only where line 9 applies; a line 9 that does not apply is still printed, with its reason, and is not counted. Line 9 says which way it was read. Anything found that is outside this app (another route nothing claims, a tracker entry with no probe path) is listed as a follow-up, never fixed in passing.
+Every line appears, with its answer and the evidence it was read from. A line left out reads as a pass. The count is out of eight, plus one for each of lines 9 and 10 that applies: nine for a web app on a host with a watcher, ten for a service used through a client on such a host, and one fewer each on a host with none. A line that does not apply is still printed, with its reason, and is not counted, so a host with no watcher is not a failure. Lines 9 and 10 say which way they were read. Anything found that is outside this app (another route nothing claims, a tracker entry with no probe path) is listed as a follow-up, never fixed in passing.
 
 ## Reference files
 
-- `references/checklist.md`: the lines, eight for every app and a ninth for a service used through a client: what each was learned from, what to read, what counts as a pass, how it is usually missed.
+- `references/checklist.md`: the lines, eight for every app, line 9 for a service used through a client, and line 10 on a host with a log watcher: what each was learned from, what to read, what counts as a pass, how it is usually missed.
 - `references/owner-block.md`: the order of the owner's steps, and the shape of the block.
 - `scripts/golive_check.py`: run it (`--help` for options); read it only to change it. Standard library only.
 - `scripts/deploy_state.py`: the same file as in `deploy-check`; `golive_check.py` uses it to read the commit. Change it there and here in the same pull request.
