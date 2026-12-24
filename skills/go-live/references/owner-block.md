@@ -9,8 +9,9 @@ Every step this skill cannot take, in one block, in the order it has to happen. 
 3. **The route, then its access policy.** The route first, so the policy has something to attach to; the policy says how a client with no browser is admitted (line 5). A service credential, if one is needed, is made here and handed to the tracker and the deploy tool by the owner; its value never passes through the session.
 4. **The first deploy, by the deploy tool**, by commit hash (line 7). Where the access layer refuses the health path from outside, the loopback answer is asked here too, since the app answers nothing before this step (line 1).
 5. **The tracker entry**, with every field written out (line 6). After the first deploy, so its first probe finds the app up and its first reading means something.
-6. **The rollback rehearsal**, once there is a release to roll back to (line 8).
-7. **Adding the service in its client**, only for a service used through a client (line 9). Last, after the rollback rehearsal's step is given: a rollback rehearsed while people are using the service is one they notice. Where line 8 is still missing because there is no second release, this step does not wait for it.
+6. **Adding the app to the watcher**, only on a host with a log watcher (line 10): each service it runs and each log it writes, added, or put on the not-watched list on purpose. After the first deploy, because the service has to be running to be found, and before the final read (step 4 of the skill). Ahead of the rollback rehearsal, which may have to wait for a second release.
+7. **The rollback rehearsal**, once there is a release to roll back to (line 8).
+8. **Adding the service in its client**, only for a service used through a client (line 9). Last, after the rollback rehearsal's step is given: a rollback rehearsed while people are using the service is one they notice. Where line 8 is still missing because there is no second release, this step does not wait for it.
 
 ## Shape
 
@@ -46,11 +47,17 @@ python3 <skill-dir>/scripts/golive_check.py https://app.example.com/svc-1/health
 #    kind <kind>   probe path /healthz
 # paste: the entry, and its first probe result
 
-# 6. after the second release, on the host, as the deploy user: one rollback, then forward again
+# 6. only on a host with a log watcher: on the host, as the user the rules file names, after the first deploy
+<watcher's command that lists what it does not cover, changing nothing>
+<watcher's add step for each of the app's services and logs, or its not-watched entry for one left out on purpose>
+<the listing command again>
+# paste: the last listing, and for anything on the not-watched list, whether that is deliberate
+
+# 7. after the second release, on the host, as the deploy user: one rollback, then forward again
 <deploy tool's rollback command> <app>
 # paste: the commit before and after, and the health answer of <app> and of each service that depends on it
 
-# 7. only for a service used through a client: in the client's own settings, on whichever device you use it
+# 8. only for a service used through a client: in the client's own settings, on whichever device you use it
 #    (not a host step). Add the service by its public URL including its path prefix, from line 5:
 #    https://app.example.com/svc-1/   (the app repo's README says where in the client this is done)
 #    The first connection signs you in through the access layer, from that client.
