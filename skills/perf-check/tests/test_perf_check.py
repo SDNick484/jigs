@@ -1,0 +1,875 @@
+"""perf_check.py against local page servers on 127.0.0.1 (ephemeral ports; no other network).
+
+The tests assert counts, bytes, and verdicts, never durations: a timing test fails at random on a busy machine.
+Where the order of the timer matters, a fake clock moves only when the test says so. The browser tests skip where
+Playwright or its browser is missing, and the reason says which."""
+from __future__ import annotations
+
+import contextlib
+import gzip
+import http.client
+import importlib.util
+import io
+import json
+import os
+import random
+import struct
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+SKILL = Path(__file__).resolve().parents[1]
+SCRIPT = SKILL / "scripts" / "perf_check.py"
+spec = importlib.util.spec_from_file_location("perf_check", SCRIPT)
+perf_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(perf_check)
+
+ON_THIS_MACHINE = perf_check.on_this_machine
+HEAD, NEXT = "d" * 40, "e" * 40
+MARK = "fixture-app-marker"
+SECRET = "s3cret-value-never-saved"
+# One visit, short waits, and no gap between requests: what is asserted does not depend on them.
+QUICK = ("--gap", "0", "--rounds", "1", "--repeats", "0", "--settle-cap", "0.8", "--load-cap", "2", "--timeout", "3")
+
+
+class Server:
+    """A local HTTP server. routes: path -> (status, body, headers), or a callable that gets the handler. A callable
+    that returns None has written its own answer."""
+
+    def __init__(self, routes: dict, protocol: str = "HTTP/1.1") -> None:
+        self.routes, self.seen = routes, []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = protocol
+            disable_nagle_algorithm = True  # or every answer on a kept connection waits 40 ms for an acknowledgement
+
+            def _answer(self) -> None:
+                server.seen.append((self.command, self.path, dict(self.headers.items())))
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                route = server.routes.get(self.path.split("?")[0], (404, "not found", {}))
+                if callable(route):
+                    route = route(self)
+                if route is None:
+                    return
+                status, body, headers = route
+                data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
+                headers = {"Content-Type": "application/json" if isinstance(body, (dict, list)) else "text/html", **headers}
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_HEAD = do_POST = do_PUT = do_OPTIONS = _answer
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.httpd.block_on_close = False
+        self.httpd.handle_error = lambda request, address: None  # a client that hung up
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+
+    def __enter__(self) -> "Server":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def paths(self) -> list[str]:
+        return [p for _, p, _ in self.seen]
+
+
+def healthy(commit: str = HEAD) -> tuple:
+    return 200, {"status": "ok", "commit": commit}, {"Set-Cookie": f"session={SECRET}"}
+
+
+def page(body: str, head: str = "", headers: dict | None = None) -> tuple:
+    return (200, f"<!doctype html><html><head><meta name=viewport content='width=device-width'>{head}</head>"
+                 f"<body><h1>{MARK}</h1>{body}</body></html>", headers or {})
+
+
+LOGIN = "<!doctype html><title>Sign in</title><form method=post><input name=user><input type=password name=pw></form>"
+
+
+class Bench(unittest.TestCase):
+    """A temporary folder outside any repository for the config and the saved runs."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.runs = self.dir / "runs"
+        # Every fixture server is on this machine, which the script otherwise counts against a live address.
+        here = mock.patch.object(perf_check, "on_this_machine", lambda url: False)
+        here.start()
+        self.addCleanup(here.stop)
+
+    def config(self, **app) -> Path:
+        path = self.dir / "config.json"
+        path.write_text(json.dumps({"example-app": app}))
+        return path
+
+    def run_app(self, *argv: str, quick: tuple = QUICK, **app) -> tuple[int, str]:
+        code, out, err = run("example-app", "--config", str(self.config(**app)), "--runs", str(self.runs), *quick, *argv)
+        self.assertNotEqual(code, 64, err)
+        self.assertNotIn("Traceback", err)
+        return code, out
+
+    def saved(self) -> list[dict]:
+        found = [json.loads(p.read_text()) for p in self.runs.rglob("*.json")]
+        return sorted(found, key=lambda r: r["taken_at"])
+
+
+def run(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = perf_check.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+def api_rows(saved: dict) -> dict[str, dict]:
+    return {r["path"]: r for r in saved["api"]}
+
+
+def page_rows(saved: dict) -> dict[tuple, dict]:
+    return {(r["path"], r["device"].split()[0], r["visit"]): r for r in saved["pages"]}
+
+
+class Percentile(unittest.TestCase):
+    def test_nearest_rank(self) -> None:
+        self.assertEqual(perf_check.nearest_rank(list(range(1, 21)), 95), 19)
+        self.assertEqual(perf_check.nearest_rank(list(range(1, 101)), 95), 95)
+        self.assertEqual(perf_check.nearest_rank([7] * 19 + [900], 95), 7)
+        # The old script took the 14th of 15; the nearest rank is the 15th.
+        self.assertEqual(perf_check.nearest_rank(list(range(1, 16)), 95), 15)
+
+    def test_fewer_than_twenty_samples_is_refused(self) -> None:
+        code, _, err = run("example-app", "--samples", "15")
+        self.assertEqual(code, 64)
+        self.assertIn("20", err)
+
+
+class ApiTiming(Bench):
+    def test_twenty_samples_and_only_get_signed_out(self) -> None:
+        with Server({"/healthz": healthy(), "/api/items": (200, [1, 2, 3], {})}) as s:
+            code, out = self.run_app(base=s.base, health="/healthz", api=["/api/items"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(s.paths().count("/api/items"), 20)
+        self.assertEqual({m for m, _, _ in s.seen}, {"GET"})
+        sent = {k.lower() for _, _, h in s.seen for k in h}
+        self.assertFalse(sent & {"cookie", "authorization"}, sent)
+        row = api_rows(self.saved()[0])["/api/items"]
+        self.assertEqual((len(row["samples_ms"]), row["verdict"]), (20, "pass"))
+
+    def test_the_connection_is_timed_apart_and_the_body_is_timed(self) -> None:
+        now = [0.0]
+        connect, read = http.client.HTTPConnection.connect, http.client.HTTPResponse.read1
+
+        def slow_connect(con):
+            now[0] += 1.0
+            return connect(con)
+
+        def slow_body(resp, n=-1):
+            data = read(resp, n)
+            now[0] += 0.3 if data else 0
+            return data
+
+        for protocol, connects in (("HTTP/1.1", 1), ("HTTP/1.0", 20)):  # 1.0 closes after every answer
+            with self.subTest(protocol=protocol), Server({"/api/items": (200, {"n": 1}, {})}, protocol) as s, \
+                    mock.patch.object(perf_check, "clock", lambda: now[0]), \
+                    mock.patch.object(http.client.HTTPConnection, "connect", slow_connect), \
+                    mock.patch.object(http.client.HTTPResponse, "read1", slow_body):
+                row = perf_check.time_route(s.base, "/api/items", "", perf_check.options(["x", *QUICK]))
+            self.assertEqual(row["why"], "")
+            self.assertEqual({round(ms) for ms in row["samples_ms"]}, {300})
+            self.assertEqual((round(row["connect_ms"]), row["connects"]), (1000, connects))
+
+    def test_a_bad_route_is_recorded_and_the_rest_still_measured(self) -> None:
+        routes = {"/healthz": healthy(), "/api/a": (200, [1], {}), "/api/z": (200, [2], {}),
+                  "/api/broken": (500, "oops", {}), "/api/gone": (404, "no", {}),
+                  "/api/moved": (302, "", {"Location": f"https://signin.example.com/login?token={SECRET}"}),
+                  "/api/login": (200, LOGIN, {})}
+        with Server(routes) as s:
+            code, out = self.run_app(base=s.base, health="/healthz", api=[p for p in routes if p.startswith("/api")] + ["/api/a"])
+        rows = api_rows(self.saved()[0])
+        self.assertEqual({p: r["verdict"] for p, r in rows.items()},
+                         {"/api/a": "pass", "/api/z": "pass", "/api/broken": "NOT MEASURED", "/api/gone": "NOT MEASURED",
+                          "/api/moved": "NOT MEASURED", "/api/login": "NOT MEASURED"})
+        self.assertIn("HTTP 500", rows["/api/broken"]["why"])
+        self.assertIn("signin.example.com", rows["/api/moved"]["why"])
+        self.assertIn("HTML page", rows["/api/login"]["why"])
+        self.assertNotIn(SECRET, out + json.dumps(self.saved()))
+        self.assertEqual({rows[p]["median_ms"] for p in ("/api/broken", "/api/login")}, {None})
+        self.assertEqual(code, 2)
+        self.assertIn("4 not measured", out)
+        self.assertNotIn("Nothing worth fixing", out)
+
+    def test_an_error_after_good_samples_leaves_no_median(self) -> None:
+        count = [0]
+
+        def flaky(handler):
+            count[0] += 1
+            return (200, [1], {}) if count[0] < 8 else (429, "slow down", {})
+
+        with Server({"/healthz": healthy(), "/api/items": flaky}) as s:
+            code, _ = self.run_app(base=s.base, health="/healthz", api=["/api/items"])
+        row = api_rows(self.saved()[0])["/api/items"]
+        self.assertEqual((row["median_ms"], row["p95_ms"], len(row["samples_ms"]), code), (None, None, 7, 2))
+        self.assertIn("HTTP 429 at request 8 of 20", row["why"])
+
+    def test_a_stream_and_a_body_cut_short_are_not_timed_as_answers(self) -> None:
+        def stream(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            with contextlib.suppress(OSError):
+                for _ in range(100):
+                    handler.wfile.write(b"data: 1\n\n")
+                    time.sleep(0.05)
+            handler.close_connection = True
+
+        def short(handler):
+            handler.send_response(200)
+            handler.send_header("Content-Length", "1000")
+            handler.end_headers()
+            handler.wfile.write(b"x" * 10)
+            handler.close_connection = True
+
+        with Server({"/healthz": healthy(), "/api/stream": stream, "/api/short": short,
+                     "/api/empty": (200, "", {"Content-Type": "application/json"})}) as s:
+            code, _ = self.run_app("--timeout", "0.4", base=s.base, health="/healthz",
+                                   api=["/api/stream", "/api/short", "/api/empty"])
+        rows = api_rows(self.saved()[0])
+        self.assertIn("still sending", rows["/api/stream"]["why"])
+        self.assertIn("cut short", rows["/api/short"]["why"])
+        self.assertEqual(rows["/api/empty"]["verdict"], "NO VERDICT")
+        self.assertEqual(code, 2)
+
+    def test_a_connection_the_server_closed_between_requests_is_opened_again(self) -> None:
+        def hang_up(handler):
+            handler.close_connection = True  # with no Connection: close header, so the client cannot know
+            return 200, [1], {}
+
+        with Server({"/healthz": healthy(), "/api/items": hang_up}) as s:
+            code, out = self.run_app(base=s.base, health="/healthz", api=["/api/items"])
+        row = api_rows(self.saved()[0])["/api/items"]
+        self.assertEqual((code, len(row["samples_ms"]), row["connects"]), (0, 20, 20), out)
+
+    def test_the_size_is_what_crossed_the_network(self) -> None:
+        body = gzip.compress(json.dumps(["item"] * 5000).encode())
+        packed = {"Content-Encoding": "gzip", "Content-Type": "application/json"}
+        with Server({"/healthz": healthy(), "/api/items": (200, body, packed)}) as s:
+            self.run_app(base=s.base, health="/healthz", api=["/api/items"])
+        self.assertAlmostEqual(api_rows(self.saved()[0])["/api/items"]["kb"], len(body) / 1024, places=3)
+
+    def test_a_base_with_a_path_prefix_is_kept(self) -> None:
+        with Server({"/svc-1/healthz": healthy(), "/svc-1/api/items": (200, [1], {})}) as s:
+            code, out = self.run_app(base=f"{s.base}/svc-1", health="/healthz", api=["/api/items"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual({p.split("/")[1] for p in s.paths()}, {"svc-1"})
+
+    def test_an_address_that_does_not_answer_is_given_up_on(self) -> None:
+        def silent(handler):
+            time.sleep(0.6)
+            handler.close_connection = True
+
+        with Server(dict.fromkeys(("/healthz", "/a", "/b", "/c", "/d"), silent)) as s:
+            code, _ = self.run_app("--timeout", "0.2", base=s.base, health="/healthz", api=["/a", "/b", "/c", "/d"])
+        rows = api_rows(self.saved()[0])
+        self.assertIn("not tried", rows["/d"]["why"])
+        self.assertNotIn("/d", s.paths())
+        self.assertEqual(code, 2)
+
+    def test_two_routes_that_hang_do_not_lose_the_rest_of_an_app_that_answers(self) -> None:
+        def silent(handler):
+            time.sleep(0.4)
+            handler.close_connection = True
+
+        with Server({"/healthz": healthy(), "/a": silent, "/b": silent, "/c": (200, [1], {})}) as s:
+            self.run_app("--timeout", "0.2", base=s.base, health="/healthz", api=["/a", "/b", "/c"])
+        self.assertEqual([r["verdict"] for r in self.saved()[0]["api"]], ["NOT MEASURED", "NOT MEASURED", "pass"])
+
+    def test_a_plain_answer_labelled_html_is_not_taken_for_a_sign_in_page(self) -> None:
+        html = {"Content-Type": "text/html; charset=utf-8"}
+        with Server({"/healthz": (200, "ok", html), "/api/rows": (200, "<tr><td>1</td></tr>", html),
+                     "/api/login": (200, LOGIN, html)}) as s:
+            self.run_app(base=s.base, health="/healthz", api=["/api/rows", "/api/login"])
+        saved = self.saved()[0]
+        self.assertEqual(saved["health"]["verdict"], "pass")
+        self.assertEqual([r["verdict"] for r in saved["api"]], ["pass", "NOT MEASURED"])
+
+    def test_a_route_too_slow_for_all_its_samples_has_no_p95(self) -> None:
+        def slow(handler):
+            time.sleep(0.03)
+            return 200, [1], {}
+
+        with Server({"/healthz": healthy(), "/api/items": slow}) as s:
+            code, out = self.run_app("--route-cap", "0.02", base=s.base, health="/healthz", api=["/api/items"])
+        row = api_rows(self.saved()[0])["/api/items"]
+        self.assertEqual((len(row["samples_ms"]), row["p95_ms"], row["verdict"], code), (1, None, "NO VERDICT", 2))
+        self.assertIn("1 of 20 samples", " ".join(row["doubts"]))
+        self.assertRegex(out, r"/api/items .*p95 +none")
+
+    def test_an_answer_from_a_cache_in_front_of_the_app_is_said(self) -> None:
+        with Server({"/healthz": healthy(), "/api/items": (200, [1], {"X-Cache": "HIT", "Age": "40"})}) as s:
+            _, out = self.run_app(base=s.base, health="/healthz", api=["/api/items"])
+        self.assertIn("answered by a cache", out)
+        self.assertEqual(api_rows(self.saved()[0])["/api/items"]["cache"]["x-cache"], "HIT")
+
+
+def timed(median: float | None, connect: float = 20, **extra) -> dict:
+    return {**perf_check.new_row(path="/api/items"), "median_ms": median, "connect_ms": connect, **extra}
+
+
+class ApiVerdict(unittest.TestCase):
+    def verdict(self, median: float, health: dict | None) -> str:
+        row = timed(median)
+        perf_check.grade_api(row, health)
+        return row["verdict"]
+
+    def test_against_the_health_route(self) -> None:
+        self.assertEqual(self.verdict(286, timed(40)), "OVER")
+        self.assertEqual(self.verdict(230, timed(40)), "pass")
+
+    def test_with_no_baseline_a_slow_route_has_no_verdict(self) -> None:
+        failed = timed(None, why="HTTP 503")
+        for health in (None, failed):
+            self.assertEqual(self.verdict(286, health), "NO VERDICT")
+            self.assertEqual(self.verdict(150, health), "pass")  # under 200 ms in all, whatever the baseline
+
+    def test_a_slow_health_route_is_no_baseline(self) -> None:
+        self.assertEqual(self.verdict(600, timed(500, connect=20)), "NO VERDICT")
+        self.assertEqual(self.verdict(900, timed(500, connect=20)), "OVER")
+        self.assertEqual(self.verdict(600, timed(500, connect=450)), "pass")  # a long way away, not slow
+
+
+def seen(first: bool = True, **visit) -> dict:
+    """A page row made from visits with these numbers. A list gives one value per visit."""
+    good = {"ttfb_ms": 10, "lcp_ms": 300, "cls": 0.0, "requests": 5, "cached": 0, "kb": 100}
+    n = max([len(v) for v in visit.values() if isinstance(v, list)], default=1)
+    visits = [{**good, **{k: v[i] if isinstance(v, list) else v for k, v in visit.items()},
+               "why": "", "doubts": [], "notes": []} for i in range(n)]
+    return perf_check.page_row("/", "desktop", "first" if first else "repeat", visits, n)
+
+
+class PageVerdict(unittest.TestCase):
+    def test_each_limit(self) -> None:
+        self.assertEqual(seen()["verdict"], "pass")
+        self.assertEqual(seen(cls=0.1, lcp_ms=2500, kb=2048)["verdict"], "pass")
+        for over in ({"cls": 0.11}, {"lcp_ms": 2501}, {"kb": 2049}):
+            self.assertEqual(seen(**over)["verdict"], "OVER", over)
+        repeat = seen(first=False, kb=4000)  # the size limit is for a first visit, but this is still said
+        self.assertEqual(repeat["verdict"], "pass")
+        self.assertIn("the cache saved little", " ".join(repeat["notes"]))
+
+    def test_a_missing_number_is_never_a_pass(self) -> None:
+        for gap in ({"lcp_ms": None}, {"cls": None}, {"lcp_ms": [300, None, 300]}):
+            row = seen(**gap)
+            self.assertEqual(row["verdict"], "NO VERDICT", gap)
+        self.assertEqual(seen(lcp_ms=None, kb=5000)["verdict"], "OVER")
+
+    def test_one_bad_visit_that_the_median_hides_is_said(self) -> None:
+        row = seen(cls=[0.0, 0.3, 0.0])
+        self.assertEqual(row["cls"], 0.0)
+        self.assertIn("1 of 3 visits", " ".join(row["notes"]))
+
+    def test_an_image_whose_own_size_is_missing_is_listed(self) -> None:
+        files = [{"url": "/a.png", "type": "Image", "kb": 50, "content_type": "image/png"}]
+        shown = {"src": "https://app.example.com/a.png", "shown": [400, 300]}
+        for natural in (None, [0, 0]):
+            image = perf_check.image_list([{**shown, "natural": natural}], files, "https://app.example.com/", 1)[0]
+            self.assertIn("could not be read", image["oversized"])
+        double = perf_check.image_list([{**shown, "natural": [800, 600]}], files, "https://app.example.com/", 1)[0]
+        self.assertEqual(double["oversized"], "")  # a double-density file on an ordinary screen
+
+    def test_fewer_visits_than_asked_is_a_doubt(self) -> None:
+        good = {"ttfb_ms": 1, "lcp_ms": 1, "cls": 0, "requests": 1, "cached": 0, "kb": 1, "why": "", "doubts": [], "notes": []}
+        self.assertEqual(perf_check.page_row("/", "desktop", "first", [good], 3)["verdict"], "NO VERDICT")
+
+
+class WithoutABrowser(Bench):
+    def check(self, reason: str) -> None:
+        with Server({"/healthz": healthy(), "/api/items": (200, [1], {}), "/": page("home")}) as s:
+            code, out = self.run_app(base=s.base, health="/healthz", api=["/api/items"], marker=MARK, pages=["/"])
+        saved = self.saved()[0]
+        self.assertEqual(api_rows(saved)["/api/items"]["verdict"], "pass")
+        self.assertEqual({r["verdict"] for r in saved["pages"]}, {"NOT MEASURED"})
+        self.assertIn(reason, saved["pages"][0]["why"])
+        self.assertIn("pages skipped: ", out)
+        self.assertIn(reason, out)
+        self.assertNotIn("Nothing worth fixing", out)
+        self.assertEqual(code, 2)
+        self.assertNotIn("/", s.paths())
+
+    def test_playwright_missing(self) -> None:
+        with mock.patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+            self.check("Playwright is not installed")
+
+    def test_its_browser_missing(self) -> None:
+        def launch(*args, **kwargs):
+            raise RuntimeError("BrowserType.launch: Executable doesn't exist at /nowhere/chrome\n+ a box of advice")
+
+        driver = types.SimpleNamespace(chromium=types.SimpleNamespace(launch=launch), stop=lambda: None)
+        fake = types.ModuleType("playwright.sync_api")
+        fake.Error, fake.TimeoutError = RuntimeError, TimeoutError
+        fake.sync_playwright = lambda: types.SimpleNamespace(start=lambda: driver)
+        with mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"), "playwright.sync_api": fake}):
+            self.check("browser is not installed")
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
+    def test_its_browser_missing_for_real(self) -> None:
+        with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(self.dir / "empty")}):
+            self.check("browser is not installed")
+
+    def test_left_out_by_choice_is_still_not_measured(self) -> None:
+        with Server({"/healthz": healthy()}) as s:
+            code, out = self.run_app("--no-browser", base=s.base, health="/healthz", marker=MARK, pages=["/"])
+        self.assertEqual(code, 2)
+        self.assertIn("--no-browser", out)
+
+
+class Config(Bench):
+    def refused(self, *argv: str, **app) -> str:
+        with mock.patch.object(perf_check, "time_route", side_effect=AssertionError("nothing may be sent")):
+            code, _, err = run("example-app", "--config", str(self.config(**app)), "--runs", str(self.runs), *argv)
+        self.assertEqual(code, 64, err)
+        return err
+
+    def test_mistakes_that_would_measure_less_than_the_owner_thinks(self) -> None:
+        base = "https://app.example.com"
+        self.assertIn("page", self.refused(base=base, api=["/a"], page=["/"]))  # a misspelled key
+        self.assertIn("marker", self.refused(base=base, pages=["/"]))
+        self.assertIn("base", self.refused(api=["/a"]))
+        self.assertIn("nothing to measure", self.refused(base=base, health="/healthz"))
+        self.assertIn("starts with /", self.refused(base=base, api=["api/items"]))
+        self.assertIn("password", self.refused(base="https://user:pw@app.example.com", api=["/a"]))
+        self.assertIn("--only", self.refused("--only", "/nope", base=base, api=["/a"]))
+        self.assertIn("live address", self.refused("--scratch", base, base=base, api=["/a"]))
+        self.assertIn("internal", self.refused("--address", "internal", base=base, api=["/a"]))
+
+    def test_an_unknown_app_or_no_config(self) -> None:
+        config = self.config(base="https://app.example.com", api=["/a"])
+        self.assertIn("example-app", run("other", "--config", str(config))[2])
+        code, _, err = run("example-app", "--config", str(self.dir / "none.json"))
+        self.assertEqual(code, 64)
+        self.assertIn("config.example.json", err)
+
+    def test_config_and_runs_stay_out_of_a_repository_and_out_of_the_skill(self) -> None:
+        repo = self.dir / "repo"
+        (repo / ".git").mkdir(parents=True)
+        config = self.config(base="https://app.example.com", api=["/a"])
+        (repo / "config.json").write_text(config.read_text())
+        self.assertIn("repository", run("example-app", "--config", str(repo / "config.json"), "--runs", str(self.runs))[2])
+        self.assertIn("repository", run("example-app", "--config", str(config), "--runs", str(repo / "runs"))[2])
+        self.assertFalse((repo / "runs").exists())
+        with mock.patch.object(perf_check, "SKILL_DIR", self.dir):
+            self.assertIn("skill's own directory", run("example-app", "--config", str(config), "--runs", str(self.runs))[2])
+
+    def test_the_example_config_is_valid_and_generic(self) -> None:
+        example = SKILL / "references" / "config.example.json"
+        apps = perf_check.check_config(json.loads(example.read_text()))
+        self.assertEqual(set(apps["example-app"]), perf_check.CONFIG_KEYS)
+        self.assertIn("app.example.com", apps["example-app"]["base"])
+
+
+class SavedRuns(Bench):
+    APP = {"health": "/healthz", "api": ["/api/items"]}
+
+    def test_a_run_is_dated_and_carries_the_commit_and_settings(self) -> None:
+        with Server({"/healthz": healthy(), "/api/items": (200, [1], {})}) as s:
+            _, out = self.run_app(base=s.base, repo="owner/repo", **self.APP)
+        path = next(self.runs.rglob("*.json"))
+        saved = self.saved()[0]
+        self.assertRegex(path.name, r"^\d{4}-\d\d-\d\dT\d{6}Z.*\.json$")
+        self.assertEqual((saved["commit"], saved["address"], saved["url"], saved["repo"], saved["complete"]),
+                         (HEAD, "base", s.base, "owner/repo", True))
+        self.assertEqual(saved["settings"]["samples"], 20)
+        self.assertEqual(path.stat().st_mode & 0o077, 0)  # it holds a real address
+        self.assertNotIn(SECRET, path.read_text())
+        self.assertIn(str(path), out)
+        self.assertIn("no earlier run", out)
+        self.assertLess(out.index("expected"), out.index("median"))
+
+    def test_the_next_run_is_compared_with_the_last(self) -> None:
+        commit = [HEAD]
+        with Server({"/healthz": lambda h: healthy(commit[0]), "/api/items": (200, [1], {})}) as s:
+            self.run_app(base=s.base, **self.APP)
+            commit[0] = NEXT
+            _, out = self.run_app(base=s.base, **self.APP)
+            self.assertIn("ddddddd -> eeeeeee", out)
+            self.assertRegex(out, r"/api/items +median [\d.]+ -> [\d.]+ ms")
+            _, out = self.run_app("--samples", "21", base=s.base, **self.APP)
+            self.assertIn("no earlier run", out)
+            self.assertIn("2 with other settings", out)
+        self.assertEqual(len(self.saved()), 3)
+
+    def test_a_scratch_copy_is_never_compared_with_the_live_one(self) -> None:
+        routes = {"/healthz": healthy(), "/api/items": (200, [1], {})}
+        with Server(routes) as live, Server(routes) as scratch:
+            self.run_app(base=live.base, **self.APP)
+            _, out = self.run_app("--scratch", scratch.base, base=live.base, **self.APP)
+            self.assertIn("no earlier run", out)
+            _, out = self.run_app("--scratch", scratch.base, base=live.base, **self.APP)
+            self.assertIn("compared with", out)
+        a, b, _ = self.saved()
+        self.assertEqual((a["address"], b["address"]), ("base", "scratch"))
+        # Not even when it answers at the same URL, as a tunnel to the live app might have done before.
+        self.assertTrue(perf_check.differences({**b, "url": a["url"]}, a))
+
+    def test_the_internal_address_has_its_own_health_route_and_its_own_file(self) -> None:
+        routes = {"/healthz": healthy(), "/api/items": (200, [1], {})}
+        with Server(routes) as outside, Server(routes) as inside:
+            code, out = self.run_app(base=outside.base, internal=inside.base, **self.APP)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(r["address"] for r in self.saved()), ["base", "internal"])
+        self.assertEqual(outside.paths().count("/api/items"), inside.paths().count("/api/items"))
+
+    def test_a_deploy_in_the_middle_of_a_run(self) -> None:
+        def health(handler):
+            return healthy(HEAD if s.paths().count("/api/items") == 0 else NEXT)
+
+        with Server({"/healthz": health, "/api/items": (200, [1], {})}) as s:
+            code, out = self.run_app(base=s.base, **self.APP)
+        self.assertEqual(code, 2)
+        self.assertIn("changed during the run", out)
+        self.assertNotIn("Nothing worth fixing", out)
+
+    def test_a_live_address_on_this_machine_is_never_a_clean_run(self) -> None:
+        with Server({"/healthz": healthy(), "/api/items": (200, [1], {})}) as s:
+            with mock.patch.object(perf_check, "on_this_machine", ON_THIS_MACHINE):
+                code, out = self.run_app(base=s.base, **self.APP)
+                self.assertEqual(self.run_app("--scratch", s.base, base="https://app.example.com", **self.APP)[0], 0)
+        self.assertEqual(code, 2)
+        self.assertIn("on this machine", out)
+        self.assertNotIn("Nothing worth fixing", out)
+        self.assertFalse(ON_THIS_MACHINE("http://192.0.2.10:8080"))
+
+    def test_no_commit_is_said(self) -> None:
+        with Server({"/healthz": (200, {"status": "ok"}, {}), "/api/items": (200, [1], {})}) as s:
+            _, out = self.run_app(base=s.base, **self.APP)
+        self.assertIsNone(self.saved()[0]["commit"])
+        self.assertIn("commit unknown", out)
+
+    def test_a_crash_keeps_what_was_measured(self) -> None:
+        real = perf_check.time_route
+
+        def dies(base, path, *args):
+            if path == "/api/b":
+                raise KeyboardInterrupt
+            return real(base, path, *args)
+
+        with Server({"/healthz": healthy(), "/api/a": (200, [1], {})}) as s, mock.patch.object(perf_check, "time_route", dies):
+            code, out, _ = run("example-app", "--config", str(self.config(base=s.base, health="/healthz", api=["/api/a", "/api/b"])),
+                               "--runs", str(self.runs), *QUICK)
+        saved = self.saved()[0]
+        self.assertEqual((code, saved["complete"], list(api_rows(saved))), (2, False, ["/api/a"]))
+
+
+class Compare(Bench):
+    def runs_of(self, old: dict, new: dict, **identity) -> tuple[int, str]:
+        paths = []
+        for name, row in (("old", old), ("new", new)):
+            saved = perf_check.new_run("example-app", "base", "https://app.example.com", {}, perf_check.options(["x"]), True)
+            saved.update(commit=HEAD if name == "old" else NEXT, complete=True, pages=[row], **(identity if name == "new" else {}))
+            paths.append(self.dir / f"{name}.json")
+            paths[-1].write_text(json.dumps(saved))
+        code, out, _ = run("--compare", *map(str, paths))
+        return code, out
+
+    def test_two_runs(self) -> None:
+        code, out = self.runs_of(seen(cls=0.31, kb=900), seen(cls=0.02, kb=880))
+        self.assertEqual(code, 0, out)
+        self.assertIn("cls 0.310 -> 0.020", out)
+        self.assertIn("OVER -> pass", out)
+        code, out = self.runs_of(seen(), seen(kb=5000))
+        self.assertEqual(code, 1)
+        self.assertIn("pass -> OVER", out)
+
+    def test_another_machine_or_browser_is_said(self) -> None:
+        code, out = self.runs_of(seen(), seen(), machine="Linux riscv64, 1 cores", browser="1.0")
+        self.assertIn("the machine changed", out)
+        self.assertNotIn("the browser changed", out)  # the earlier run had none, so nothing changed
+        self.assertEqual(code, 0)
+
+    def test_a_size_keeps_its_unit_when_the_two_differ(self) -> None:
+        self.assertIn("size 900 KB -> 512 B", self.runs_of(seen(kb=900), seen(kb=0.5))[1])
+        self.assertIn("size 900 -> 100 KB", self.runs_of(seen(kb=900), seen(kb=100))[1])
+
+    def test_runs_that_must_not_be_compared(self) -> None:
+        for other in ({"url": "http://127.0.0.1:8080", "address": "scratch"}, {"app": "app-2"},
+                      {"settings": {"rounds": 5}}, {"measures": 0}):
+            code, out = self.runs_of(seen(), seen(), **other)
+            self.assertEqual(code, 2, other)
+            self.assertIn("NOT COMPARED", out)
+            self.assertNotIn("->", out)
+
+    def test_a_missing_or_partial_number_is_shown_and_fails_the_comparison(self) -> None:
+        failed = perf_check.failed_page("/", "desktop", "first", "HTTP 500")
+        for old, new, words in ((seen(), failed, "now: not measured: HTTP 500"), (failed, seen(), "earlier: not measured: HTTP 500"),
+                                (seen(lcp_ms=None), seen(), "lcp none -> 300 ms"), (seen(), {**seen(), "path": "/other"}, "only in")):
+            code, out = self.runs_of(old, new)
+            self.assertIn(words, out)
+            self.assertEqual(code, 2, out)
+
+    def test_a_page_that_now_lands_elsewhere_is_not_the_same_page(self) -> None:
+        code, out = self.runs_of(seen(), {**seen(), "landed": "/welcome"})
+        self.assertEqual(code, 2)
+        self.assertIn("/welcome", out)
+
+    def test_a_file_that_is_not_a_saved_run(self) -> None:
+        bad = self.dir / "bad.json"
+        bad.write_text("[]")
+        self.assertEqual(run("--compare", str(bad), str(bad))[0], 64)
+
+
+# ---- with a browser ----
+
+def png(width: int, height: int) -> bytes:
+    """A noisy greyscale PNG: about width x height bytes, because noise does not compress."""
+    rng = random.Random(1)
+    rows = b"".join(b"\0" + rng.randbytes(width) for _ in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+
+
+BIG = png(1000, 800)
+SHIFT = ("<style>body{margin:0}h1{display:none}#content{height:50px}#foot{height:100px;background:#ccc}</style>"
+         "<div id=content>Loading</div><footer id=foot class=site>foot</footer>"
+         "<script>setTimeout(()=>{document.getElementById('content').style.height='650px'},80)</script>")
+
+
+def drip(handler) -> None:
+    """A 10 MB answer that does not finish while anyone is waiting for it."""
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/plain")
+    handler.send_header("Content-Length", "10000000")
+    handler.end_headers()
+    with contextlib.suppress(OSError):
+        for _ in range(100):
+            handler.wfile.write(b"x" * 100_000)
+            time.sleep(0.1)
+
+
+def browser_missing() -> str:
+    browser = perf_check.Browser()
+    browser.close()
+    return browser.why
+
+
+MISSING = browser_missing()
+
+
+@unittest.skipIf(MISSING, MISSING)
+class Pages(Bench):
+    """One run over every kind of page, so it also shows that a bad page does not lose the others."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        other = Server({"/file.bin": (200, b"x" * 1_000_000, {"Access-Control-Allow-Origin": "*"}), "/login": (200, LOGIN, {})})
+        tiny = {"Cache-Control": "no-store", "Content-Type": "image/svg+xml"}
+        svg = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>"
+        routes = {
+            "/healthz": healthy(),
+            "/": page("home <img src=/logo.svg>", headers={"Cache-Control": "no-cache", "CF-Cache-Status": "DYNAMIC"}),
+            "/logo.svg": (200, svg, {**tiny, "Cache-Control": "public, max-age=3600"}),
+            "/redirected": lambda h: (302, "", {"Location": f"{other.base}/login"}),
+            "/login-200": (200, LOGIN, {}),
+            "/to-login": (302, "", {"Location": "/login?next=%2Fto-login"}),
+            "/login": page(LOGIN),  # the marker is on the sign-in page too: a badly chosen marker
+            "/error": (500, page("broken")[1], {}),
+            "/shift": page(SHIFT),
+            "/gallery": page("<img src=/big.png width=100 height=80><img srcset='/set.png 400w' sizes=50px width=50 height=40>"),
+            "/set.png": (200, png(400, 320), {"Content-Type": "image/png"}),
+            "/big.png": (200, BIG, {"Content-Type": "image/png"}),
+            "/many": page("".join(f"<img src=/i.svg?n={i}>" for i in range(300))),
+            "/i.svg": (200, svg, tiny),
+            "/second-origin": lambda h: page(f"<script>fetch('{other.base}/file.bin')</script>"),
+            "/no-paint": (200, f"<!doctype html><title>{MARK}</title><canvas></canvas>", {}),
+            "/polls": page("<script>setInterval(()=>fetch('/api/status'),100)</script>"),
+            "/api/status": (200, {"ok": True}, {}),
+            "/unfinished": page("<script>fetch('/drip').then(r=>r.text())</script>"),
+            "/drip": drip,
+            "/part-broken": page("<script src=/missing.js></script>"),
+            "/writes": page("<script>navigator.sendBeacon('/beacon','1');fetch('/api/seen',{method:'POST'}).catch(()=>{});"
+                            "const x=new XMLHttpRequest();x.open('PUT','/api/put');x.send('1')</script>"),
+            "/worker": page("<script>new Worker('/w.js');fetch('/from-worker')</script>"),
+            "/w.js": (200, "fetch('/from-worker').then(r=>r.text())", {"Content-Type": "text/javascript"}),
+            "/from-worker": (200, "y" * 50_000, {"Cache-Control": "no-store"}),
+            "/last": page("last"),
+        }
+        with other, Server(routes) as s:
+            cls.base, cls.server = s.base, s
+            config = Path(cls.tmp.name) / "config.json"
+            cls.rows, cls.saved_text = {}, ""
+            cls.code, cls.out = cls.measure(config, ["/", "/login-200", "/shift", "/gallery", "/unfinished", "/last"])
+            with mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):  # what does not depend on the device
+                cls.code_desktop, cls.out_desktop = cls.measure(config, [
+                    "/redirected", "/to-login", "/error", "/many", "/second-origin", "/no-paint", "/polls", "/part-broken",
+                    "/writes", "/worker"])
+
+    @classmethod
+    def measure(cls, config: Path, pages: list[str]) -> tuple[int, str]:
+        config.write_text(json.dumps({"example-app": {"base": cls.base, "health": "/healthz", "marker": MARK, "pages": pages}}))
+        runs = Path(cls.tmp.name) / f"runs-{len(pages)}"
+        code, out, err = run("example-app", "--config", str(config), "--runs", str(runs), "--detail", *QUICK)
+        text = next(runs.rglob("*.json")).read_text() if not err else err
+        cls.saved_text += text
+        cls.rows |= page_rows(json.loads(text))
+        return code, out
+
+    def on(self, path: str) -> list[dict]:
+        """The first-visit row of a page on each device it was measured on."""
+        rows = [row for (p, _, visit), row in self.rows.items() if (p, visit) == (path, "first")]
+        self.assertTrue(rows, f"{path} was not measured")
+        return rows
+
+    def test_a_good_page_passes_even_after_every_bad_one(self) -> None:
+        for path in ("/", "/last"):
+            for row in self.on(path):
+                self.assertEqual((row["verdict"], row["doubts"]), ("pass", []), row)
+        self.assertEqual([r["requests"] for r in self.on("/")], [2, 2])
+        self.assertEqual((self.code, self.code_desktop), (2, 2))
+        self.assertNotIn("Nothing worth fixing", self.out + self.out_desktop)
+
+    def test_pages_that_are_not_the_app(self) -> None:
+        for path, words in (("/redirected", "redirected to 127.0.0.1"), ("/login-200", "without the marker"),
+                            ("/to-login", "sign-in"), ("/error", "HTTP 500")):
+            for row in self.on(path):
+                self.assertEqual((row["verdict"], row["lcp_ms"], row["kb"]), ("NOT MEASURED", None, None), path)
+                self.assertIn(words, row["why"])
+
+    def test_a_known_layout_shift_on_both_devices(self) -> None:
+        # The footer goes from y=50 to y=650. Score = share of the screen touched x distance over the longer side.
+        self.assertEqual(len(self.on("/shift")), 2)
+        for row, score in zip(self.on("/shift"), (200 / 900 * 600 / 1280, 200 / 844 * 600 / 844)):
+            self.assertAlmostEqual(row["cls"], score, places=3)
+            self.assertEqual(row["verdict"], "OVER")
+            moved = row["shifts"][0]["elements"][0]
+            self.assertEqual((moved["what"], moved["from"][1], moved["to"][1]), ("footer#foot.site", 50, 650))
+        self.assertIn("footer#foot.site", self.out)
+        self.assertIn("y 50 -> 650", self.out)
+
+    def test_an_oversized_image(self) -> None:
+        for row in self.on("/gallery"):
+            image = next(i for i in row["images"] if i["src"] == "/big.png")
+            self.assertEqual((image["natural"], image["shown"]), ([1000, 800], [100, 80]))
+            self.assertGreater(image["kb"], len(BIG) / 1024 - 1)
+            self.assertTrue(image["oversized"])
+            # Offered through srcset, its naturalWidth is 50, which would look like a perfect fit.
+            offered = next(i for i in row["images"] if i["src"] == "/set.png")
+            self.assertEqual((offered["natural"], offered["shown"]), ([400, 320], [50, 40]))
+            self.assertTrue(offered["oversized"])
+        self.assertRegex(self.out, r"/big\.png +\d+ KB +1000x800, shown 100x80")
+        self.assertFalse([i for i in self.on("/")[0]["images"] if i["oversized"]])
+
+    def test_more_than_250_requests(self) -> None:
+        self.assertEqual([r["requests"] for r in self.on("/many")], [301])
+
+    def test_a_file_from_a_second_origin_has_its_size(self) -> None:
+        for row in self.on("/second-origin"):
+            self.assertEqual(row["requests"], 2)
+            self.assertAlmostEqual(row["kb"], 1_000_000 / 1024, delta=5)
+
+    def test_no_largest_paint_is_none_and_no_verdict(self) -> None:
+        for row in self.on("/no-paint"):
+            self.assertIsNone(row["lcp_ms"])
+            self.assertEqual(row["verdict"], "NO VERDICT")
+        self.assertRegex(self.out_desktop, r"/no-paint .*lcp +none")
+        self.assertNotRegex(self.out_desktop, r"lcp +0 ms")
+
+    def test_a_page_that_polls_keeps_its_numbers(self) -> None:
+        for row in self.on("/polls"):
+            self.assertEqual((row["verdict"], row["why"]), ("pass", ""))
+            self.assertIn("never went quiet", " ".join(row["notes"]))
+        self.assertIn("never went quiet", self.out_desktop)
+
+    def test_a_page_still_loading_when_the_wait_ends(self) -> None:
+        for row in self.on("/unfinished"):
+            self.assertEqual(row["verdict"], "NO VERDICT")
+            self.assertGreater(row["kb"], 90)  # what had arrived counts, although the file never finished
+            self.assertIn("/drip", " ".join(row["doubts"]))
+
+    def test_a_page_with_a_missing_file_is_not_a_pass(self) -> None:
+        for row in self.on("/part-broken"):
+            self.assertEqual(row["verdict"], "NO VERDICT")
+            self.assertIn("/missing.js HTTP 404", " ".join(row["doubts"]))
+
+    def test_nothing_but_get_reaches_the_app(self) -> None:
+        self.assertEqual({m for m, _, _ in self.server.seen}, {"GET"})
+        for row in self.on("/writes"):
+            self.assertEqual(row["verdict"], "NO VERDICT")
+            self.assertIn("POST /api/seen", " ".join(row["doubts"]))
+            self.assertIn("PUT /api/put", " ".join(row["doubts"]))
+            self.assertIn("/beacon", " ".join(row["notes"]))
+
+    def test_requests_made_by_a_worker_are_counted(self) -> None:
+        for row in self.on("/worker"):
+            self.assertEqual(row["requests"], 4)  # the page, the worker's script, and one file that both asked for
+            # The page never reads its copy, so no event says that it finished: the size it announced does.
+            self.assertGreater(row["kb"], 2 * 50_000 / 1024)
+            self.assertEqual(row["verdict"], "pass")
+
+    def test_the_cache_headers_the_browser_received(self) -> None:
+        files = {f["url"]: f for f in self.on("/")[0]["files"]}
+        self.assertEqual(files["/"]["cache"], {"cache-control": "no-cache", "cf-cache-status": "DYNAMIC"})
+        self.assertEqual(files["/logo.svg"]["cache"]["cache-control"], "public, max-age=3600")
+        self.assertIn("public, max-age=3600", self.out)
+
+    def test_nothing_private_is_saved_from_the_response(self) -> None:
+        self.assertNotIn(SECRET, self.saved_text)
+
+
+@unittest.skipIf(MISSING, MISSING)
+class RepeatVisits(Bench):
+    def test_a_request_that_stays_open_does_not_end_the_visits(self) -> None:
+        with Server({"/healthz": healthy(), "/": page("<script>fetch('/drip')</script>"), "/drip": drip}) as s, \
+                mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):
+            self.run_app("--rounds", "2", "--repeats", "1", base=s.base, health="/healthz", marker=MARK, pages=["/"])
+        self.assertEqual([(r["verdict"], len(r["visits"])) for r in self.saved()[0]["pages"]], [("NO VERDICT", 2), ("NO VERDICT", 1)])
+
+    def test_a_repeat_visit_takes_cached_files_from_the_cache(self) -> None:
+        asset = (200, "z" * 200_000, {"Cache-Control": "public, max-age=3600", "Content-Type": "text/css"})
+        with Server({"/healthz": healthy(), "/": page("home", "<link rel=stylesheet href=/a.css>"), "/a.css": asset}) as s:
+            code, out = self.run_app("--repeats", "1", base=s.base, health="/healthz", marker=MARK, pages=["/"])
+            rows = page_rows(self.saved()[0])
+            self.assertEqual(code, 0, out)
+            self.assertIn("Nothing worth fixing", out)
+            for device in ("desktop", "phone"):
+                first, repeat = rows["/", device, "first"], rows["/", device, "repeat"]
+                self.assertEqual((first["requests"], first["cached"], repeat["requests"], repeat["cached"]), (2, 0, 2, 1))
+                self.assertGreater(first["kb"], 195)
+                self.assertLess(repeat["kb"], 5)
+            self.assertIn("1 from cache", out)
+            self.assertIn("can be higher than the windowed score", out)
+
+    def test_no_repeat_visit_after_a_first_that_failed(self) -> None:
+        with Server({"/healthz": healthy(), "/": (503, "down", {})}) as s:
+            self.run_app("--repeats", "1", base=s.base, health="/healthz", marker=MARK, pages=["/"])
+        self.assertEqual({r["verdict"] for r in self.saved()[0]["pages"]}, {"NOT MEASURED"})
+        self.assertEqual(s.paths().count("/"), 2)  # one per device
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,11 @@
+{
+  "example-app": {
+    "base": "https://app.example.com",
+    "internal": "http://192.0.2.10:8080",
+    "repo": "owner/repo",
+    "health": "/healthz",
+    "marker": "text that only the app's own pages contain",
+    "pages": ["/", "/items", "/items/1"],
+    "api": ["/api/items"]
+  }
+}
