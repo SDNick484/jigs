@@ -50,6 +50,8 @@ Where a sign-in layer stands in front of the public address, every page there is
 
 Exit code: 0 everything measured and within the limits, 1 something over, 2 something without a verdict or not measured, 64 usage. Deal with exit 2 before drawing any conclusion. Often the marker, the config, or the address is wrong, and not the app.
 
+A run that left something in the config out (`--only`, or the internal address, which gets the API routes alone by default) lists what, and never says that nothing is worth fixing.
+
 Each run is saved, with its commit and settings, under `~/.local/state/perf-check/`, and compared with the last run of the same app, address, and settings. `--compare OLD.json NEW.json` compares two you name, and refuses two that differ in any of those.
 
 ## 3. Triage
@@ -58,7 +60,7 @@ The limits are fixed, so that two apps, or two months, are judged alike:
 
 | What | Limit |
 |---|---|
-| Layout shift, total of every shift | 0.1 |
+| Layout shift, total of every shift in the worst visit | 0.1 |
 | Largest paint | 2.5 s |
 | API route, median | 200 ms above the health route at the same address |
 | First visit, everything downloaded | 2 MB |

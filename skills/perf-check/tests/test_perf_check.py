@@ -385,10 +385,22 @@ class PageVerdict(unittest.TestCase):
             self.assertEqual(row["verdict"], "NO VERDICT", gap)
         self.assertEqual(seen(lcp_ms=None, kb=5000)["verdict"], "OVER")
 
-    def test_one_bad_visit_that_the_median_hides_is_said(self) -> None:
-        row = seen(cls=[0.0, 0.3, 0.0])
-        self.assertEqual(row["cls"], 0.0)
+    def test_layout_shift_is_judged_by_its_worst_visit(self) -> None:
+        # Whether an image arrives before or after the first paint is luck, so one good visit proves nothing.
+        row = seen(cls=[0.0, 0.156, 0.0])
+        self.assertEqual((row["cls"], row["verdict"]), (0.156, "OVER"))
+        self.assertIn("worst of 3 visits", " ".join(row["over"]))
+
+    def test_one_slow_visit_that_the_median_hides_is_said(self) -> None:
+        row = seen(lcp_ms=[300, 9000, 300])
+        self.assertEqual((row["lcp_ms"], row["verdict"]), (300, "pass"))
         self.assertIn("1 of 3 visits", " ".join(row["notes"]))
+
+    def test_an_element_pushed_off_the_screen_is_said_in_words(self) -> None:
+        # The browser reports an empty box at 0, 0 for it, which would read as a move to the top.
+        self.assertEqual(perf_check.moved([336, 287, 266, 48], [0, 0, 0, 0]), "y 287 -> off the screen  266x48")
+        self.assertEqual(perf_check.moved([0, 0, 0, 0], [16, 588, 266, 48]), "off the screen -> y 588  266x48")
+        self.assertEqual(perf_check.moved([16, 50, 358, 76], [16, 650, 358, 80]), "y 50 -> 650  358x76 -> 358x80")
 
     def test_an_image_whose_own_size_is_missing_is_listed(self) -> None:
         files = [{"url": "/a.png", "type": "Image", "kb": 50, "content_type": "image/png"}]
@@ -540,6 +552,19 @@ class SavedRuns(Bench):
         self.assertEqual(code, 0, out)
         self.assertEqual(sorted(r["address"] for r in self.saved()), ["base", "internal"])
         self.assertEqual(outside.paths().count("/api/items"), inside.paths().count("/api/items"))
+
+    def test_a_run_that_leaves_something_out_never_says_everything_was_measured(self) -> None:
+        routes = {"/healthz": healthy(), "/api/items": (200, [1], {}), "/api/other": (200, [2], {})}
+        with Server(routes) as outside, Server(routes) as inside:
+            code, out = self.run_app("--only", "/api/items", base=outside.base, health="/healthz", api=["/api/items", "/api/other"])
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("Nothing worth fixing", out)
+            self.assertIn("left out of this run: /api/other", out)
+            # The internal address gets the API routes only, and its pages were not measured.
+            _, out = self.run_app("--no-browser", base=outside.base, internal=inside.base, marker=MARK, pages=["/", "/list"], **self.APP)
+        self.assertNotIn("Nothing worth fixing", out)
+        self.assertIn("left out of this run: /, /list", out)
+        self.assertEqual(self.saved()[-1]["left_out"], ["/", "/list"])
 
     def test_a_deploy_in_the_middle_of_a_run(self) -> None:
         def health(handler):
@@ -718,6 +743,7 @@ class Pages(Bench):
             "/w.js": (200, "fetch('/from-worker').then(r=>r.text())", {"Content-Type": "text/javascript"}),
             "/from-worker": (200, "y" * 50_000, {"Cache-Control": "no-store"}),
             "/busy": page("<script>setTimeout(()=>{for(;;);},50)</script>"),
+            "/lazy": page("<div style='height:9000px'></div><img loading=lazy src=/big.png>"),
             "/last": page("last"),
         }
         with other, Server(routes) as s:
@@ -728,7 +754,7 @@ class Pages(Bench):
             with mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):  # what does not depend on the device
                 cls.code_desktop, cls.out_desktop = cls.measure(config, [
                     "/redirected", "/to-login", "/error", "/many", "/second-origin", "/no-paint", "/polls", "/part-broken",
-                    "/writes", "/worker", "/busy"])
+                    "/writes", "/worker", "/busy", "/lazy"])
 
     @classmethod
     def measure(cls, config: Path, pages: list[str]) -> tuple[int, str]:
@@ -830,6 +856,13 @@ class Pages(Bench):
             self.assertEqual(row["verdict"], "NOT MEASURED")
             self.assertIn("busy", row["why"])
 
+    def test_an_image_that_waits_for_scrolling_is_said(self) -> None:
+        for row in self.on("/lazy"):
+            self.assertEqual((row["requests"], row["verdict"]), (1, "pass"))
+            self.assertIn("1 image below the screen was not loaded", " ".join(row["notes"]))
+        for row in self.on("/gallery"):
+            self.assertNotIn("below the screen", " ".join(row["notes"]))
+
     def test_requests_made_by_a_worker_are_counted(self) -> None:
         for row in self.on("/worker"):
             self.assertEqual(row["requests"], 4)  # the page, the worker's script, and one file that both asked for
@@ -869,6 +902,18 @@ class RepeatVisits(Bench):
                 self.assertLess(repeat["kb"], 5)
             self.assertIn("1 from cache", out)
             self.assertIn("can be higher than the windowed score", out)
+
+    def test_a_sign_in_layer_over_the_whole_address_says_what_to_do_next(self) -> None:
+        wall = (302, "", {"Location": "/login"})
+        app = {"health": "/healthz", "marker": MARK, "pages": ["/"]}
+        with Server({"/healthz": wall, "/": wall, "/login": (200, LOGIN, {})}) as outside, Server({"/healthz": healthy(), "/": page("home")}) as inside:
+            code, out = self.run_app(base=outside.base, internal=inside.base, api=["/healthz"], **app)
+            self.assertEqual(code, 2)
+            self.assertIn("--address internal", self.saved()[0]["notes"][0])
+            _, out = self.run_app(base=outside.base, **app)
+            self.assertIn("add it to the config as internal", out)
+            _, out = self.run_app("--address", "internal", base=outside.base, internal=inside.base, **app)
+        self.assertIn("Nothing worth fixing", out)
 
     def test_no_repeat_visit_after_a_first_that_failed(self) -> None:
         with Server({"/healthz": healthy(), "/": (503, "down", {})}) as s:

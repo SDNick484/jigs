@@ -23,6 +23,8 @@ Each of these was learned from a check that first gave the wrong answer.
 
 - **Layout shift is the total of all entries.** Other tools show the worst window of a few seconds, which can be lower for a page that keeps moving. Compare it only with this script's own numbers. Shifts inside an iframe are not in it.
 - **Requests and bytes come from the browser's network events.** The list a page can read about itself stops at 250 entries, and gives 0 bytes for files from another origin: one page with 300 images reported 251 requests instead of 301. Files taken from the cache count as requests, with 0 bytes.
+- **Layout shift is the worst visit's, not the median.** Whether an image arrives before or after the text is drawn is luck. On one page the median of three visits passed at 0.078, one of them was 0.156, and the live app gave 0.200. A page that jumps once can jump for anyone.
+- **Images that wait for scrolling are not in the numbers.** An `<img loading="lazy">` below the screen is not downloaded until someone scrolls. A note says how many there were: on a long page, they can weigh more than everything above them.
 - **"none" is not zero.** A page with no largest-paint entry (a canvas, a blank page) has no number, and no verdict.
 - **A page that polls** never goes quiet. The wait is capped, the numbers stand, and a note says that the request count depends on the wait. A request that is held open (a long poll, or a stream read with `fetch`) can't be told from a slow file, so it is a doubt: if the URL it names is one, say so in the report, and read the other numbers as they are.
 - **A page that needs a POST to show its data** has no verdict. The script stops everything but GET inside the page, so what it measured may be an error message.

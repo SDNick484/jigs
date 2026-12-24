@@ -37,6 +37,8 @@ python3 <skill-dir>/scripts/perf_check.py APP --scratch http://127.0.0.1:PORT --
 python3 <skill-dir>/scripts/perf_check.py APP --scratch http://127.0.0.1:PORT --only /gallery   # compared with the run before
 ```
 
+Start the changed copy on the same port. Another port is another URL, and runs of two URLs are not compared.
+
 First check that the copy shows the problem. If it does not, the data or the settings differ from the live app, and a "fix" there proves nothing. The commit stays the same in both runs, and the comparison says so; keep the change as a patch for the issue.
 
 ## Proving a fix by changing the response

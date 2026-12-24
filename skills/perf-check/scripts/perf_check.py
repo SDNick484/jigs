@@ -15,7 +15,8 @@ The difference from the health route at the same address is the server's own tim
 Pages, on desktop and on a simulated 4G phone with a slower CPU: --rounds first visits in a clean browser, and
 --repeats second visits with its cache. Needs Playwright and its Chromium; without them the API part still runs, and
 every page is listed as not measured, with the reason. Requests, bytes, and cache headers come from the browser's
-network events, not from the page. `cls` is the total of ALL layout-shift entries.
+network events, not from the page. `cls` is the total of ALL layout-shift entries, in the worst visit: whether a shift
+happens depends on what arrives first, so a visit without one proves nothing. The other numbers are medians.
 
 Each row ends in a verdict against LIMITS:
   pass          measured in full, and within the limits
@@ -145,6 +146,7 @@ const p = window.__perf, n = performance.getEntriesByType('navigation')[0], d = 
 p.flush.forEach(f => f());
 const field = document.querySelector('input[type=password]');
 return {ttfb_ms: n && n.responseStart || null, lcp_ms: p.lcp, cls: p.cls, shifts: p.shifts,
+  lazy: [...document.images].filter(i => i.loading === 'lazy' && !i.complete).length,
   marker: [d.outerHTML, d.innerText, document.title].some(t => t.includes(marker)),
   password: !!(field && field.getClientRects().length)};
 }"""
@@ -215,6 +217,7 @@ def page_row(path: str, device: str, visit: str, visits: list[dict[str, Any]], a
         row.update(dict.fromkeys(METRICS), why=at + failed["why"], silent=failed.get("silent", False))
     else:
         row.update({k: median([v[k] for v in visits]) for k in METRICS})
+        row["cls"] = max((v["cls"] for v in visits if v["cls"] is not None), default=None)
         for key in ("doubts", "notes"):
             row[key] = list(dict.fromkeys(text for v in visits for text in v[key]))
         if n < asked:
@@ -223,10 +226,11 @@ def page_row(path: str, device: str, visit: str, visits: list[dict[str, Any]], a
             gaps = sum(v[key] is None for v in visits)
             if gaps:
                 row["doubts"].append(f"the browser reported no {label}" + (f" in {gaps} of {n} visits" if n > 1 else ""))
-            bad = [v[key] for v in visits if v[key] is not None and v[key] > LIMITS[key]]
-            if bad and row[key] <= LIMITS[key]:
-                row["notes"].append(f"{label} was over the limit in {len(bad)} of {n} visits, at most {number(key, max(bad))}")
+        slow = [v["lcp_ms"] for v in visits if (v["lcp_ms"] or 0) > LIMITS["lcp_ms"]]
+        if slow and row["lcp_ms"] <= LIMITS["lcp_ms"]:
+            row["notes"].append(f"largest paint was over the limit in {len(slow)} of {n} visits, at most {number('lcp_ms', max(slow))}")
     over = [f"{label} {number(key, row[key])} (limit {number(key, LIMITS[key])})"
+            + (f", in the worst of {n} visits" if key == "cls" and n > 1 else "")
             for key, label in (("cls", "layout shift"), ("lcp_ms", "largest paint")) if (row[key] or 0) > LIMITS[key]]
     if visit == "first" and (row["kb"] or 0) > LIMITS["first_kb"]:
         over.append(f"{row['kb']:.0f} KB for a first visit (limit {LIMITS['first_kb']})")
@@ -592,6 +596,9 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
             doubts.append("the page asks for a password: if it is the sign-in page, choose a marker that page does not have")
         if moved:
             notes.append(f"landed on {here.path}")
+        if got["lazy"]:
+            notes.append(f"{count(got['lazy'], 'image')} below the screen {'was' if got['lazy'] == 1 else 'were'} not loaded "
+                         "(loading=lazy): scrolling there downloads more than this")
 
         polls = [r for r in rows if is_poll(r, rows)]
         still = [short(r["url"], url) for r in rows if not r["done"] and r not in polls]
@@ -713,6 +720,16 @@ def say_cache(row: dict[str, Any]) -> None:
         + "".join(f"; {one(v, h)}" for v, h in sorted(groups.items(), key=lambda g: -len(g[1]))[:4]))
 
 
+def moved(before: list[int], after: list[int]) -> str:
+    """Where an element went. The browser gives an empty box at 0, 0 for one that is off the screen."""
+    (x, y, w, h), (x2, y2, w2, h2) = before, after
+    if not (w or h) or not (w2 or h2):
+        off = "off the screen"
+        return f"{f'y {y}' if w or h else off} -> {f'y {y2}' if w2 or h2 else off}  {w or w2}x{h or h2}"
+    return (f"y {y} -> {y2}" + (f"  x {x} -> {x2}" if x != x2 else "")
+            + (f"  {w}x{h} -> {w2}x{h2}" if (w, h) != (w2, h2) else f"  {w}x{h}"))
+
+
 def say_detail(row: dict[str, Any]) -> None:
     if row["visit"] != "first" or row["why"]:
         return
@@ -721,9 +738,7 @@ def say_detail(row: dict[str, Any]) -> None:
     for s in shifts[:5]:
         say(f"        {s['value']:.3f} at {s['at_ms']} ms" + (f", {len(s['elements'])} elements" if len(s["elements"]) > 3 else ""))
         for e in s["elements"][:3]:
-            (x, y, w, h), (x2, y2, w2, h2) = e["from"], e["to"]
-            say(f"          {e['what']}  y {y} -> {y2}" + (f"  x {x} -> {x2}" if x != x2 else "")
-                + (f"  {w}x{h} -> {w2}x{h2}" if (w, h) != (w2, h2) else f"  {w}x{h}"))
+            say(f"          {e['what']}  {moved(e['from'], e['to'])}")
     if row["images"] is None:
         say(f"      oversized images, {row['device']}: not known, because the images could not be read")
     big = [i for i in row["images"] or [] if i["oversized"]]
@@ -745,7 +760,7 @@ def new_run(app: str, address: str, url: str, cfg: dict[str, Any], opts: argpars
     return {"app": app, "address": address, "url": url, "settings": settings, "parts": "api and pages" if pages else "api",
             "measures": MEASURES, "repo": cfg.get("repo"), "taken_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "commit": None, "browser": None, "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores",
-            "complete": False, "seconds": None, "doubts": [], "notes": [],
+            "complete": False, "seconds": None, "doubts": [], "notes": [], "left_out": [],
             "health": None, "api": [], "pages": []}
 
 
@@ -789,6 +804,8 @@ def measure(run: dict[str, Any], cfg: dict[str, Any], opts: argparse.Namespace) 
     """Fill `run` in place, so that what was measured is there to save if this stops half way."""
     base, marker, health = run["url"], cfg.get("marker", ""), cfg.get("health")
     api, pages = wanted(cfg, opts)
+    measured = {*api, *(pages if run["parts"] != "api" else [])}
+    run["left_out"] = [p for p in dict.fromkeys([*cfg.get("api", []), *cfg.get("pages", [])]) if p not in measured]
     silent, slowest = 0, []
 
     def tried(row: dict[str, Any]) -> None:
@@ -828,7 +845,7 @@ def measure(run: dict[str, Any], cfg: dict[str, Any], opts: argparse.Namespace) 
         done(path, began)
     if run["parts"] == "api":
         if pages:
-            say("  pages: measured at the base address only (--address internal measures them here)")
+            say("  pages: asked for at the base address only (--address internal measures them here)")
     elif pages:
         browser = None
         try:
@@ -842,7 +859,8 @@ def measure(run: dict[str, Any], cfg: dict[str, Any], opts: argparse.Namespace) 
             else:
                 run["browser"] = browser.chromium.version
                 say(f"  pages: medians of {count(opts.rounds, 'first visit')} and {count(opts.repeats, 'repeat visit')}. "
-                    "cls is the total of every layout shift, which can be higher than the windowed score other tools show")
+                    "cls is the total of every layout shift in the worst visit, which can be higher than the windowed score "
+                    "other tools show")
             for path in pages:
                 began = time.monotonic()
                 for device in DEVICES:
@@ -861,6 +879,10 @@ def measure(run: dict[str, Any], cfg: dict[str, Any], opts: argparse.Namespace) 
                     if opts.detail and not skipped:
                         say_detail(rows[0])
                 done(path, began)
+            if not skipped and run["address"] == "base" and all(r["why"] and not r["silent"] for r in all_rows(run)):
+                run["notes"].append("nothing at this address could be measured. " + (
+                    "--address internal measures the pages without what stands in front of the app" if cfg.get("internal") else
+                    "If the app has an address with no sign-in layer in front, add it to the config as internal"))
         finally:
             if browser:
                 browser.close()
@@ -899,8 +921,11 @@ def say_summary(run: dict[str, Any]) -> None:
             say(f"  {label}: {text}")
     if not run["complete"]:
         say("  the run stopped early: what is not listed above was not measured")
+    if run["left_out"]:
+        say(f"  left out of this run: {listed(run['left_out'], 8)}")
     if exit_code(run) == 0:
-        say("  Nothing worth fixing: everything was measured, and is within the limits.")
+        say("  What was measured is within the limits." if run["left_out"] else
+            "  Nothing worth fixing: everything was measured, and is within the limits.")
     if (run["seconds"] or 0) > 60:
         say(f"  took {run['seconds']} s. Longest: " + ", ".join(f"{path} {s} s" for path, s in run.get("slowest", [])))
 
