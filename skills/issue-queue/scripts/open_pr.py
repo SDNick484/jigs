@@ -31,6 +31,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 
 Gh = Callable[..., Any]
 OPTIONS = ("--head", "--title", "--body-file")
@@ -59,14 +60,15 @@ def login_of(pr: dict[str, Any]) -> str:
     return (pr.get("user") or {}).get("login") or "an unknown account"
 
 
-def not_ours(api: Gh, prs: list[dict[str, Any]]) -> str | None:
+def not_ours(api: Gh, prs: list[dict[str, Any]], default: str) -> str | None:
     """Why none of these open pull requests is this account's, or None when the first one is.
-    Sorts `prs` so that this account's come first."""
+    Sorts `prs` so that this account's come first, and
+    of those the one that needs no move."""
     try:
         me = api("user").get("login")
     except subprocess.CalledProcessError:
         me = None  # an app's token has no user
-    prs.sort(key=lambda pr: login_of(pr) != me)
+    prs.sort(key=lambda pr: (login_of(pr) != me, pr["base"]["ref"] != default))
     pr = prs[0]
     if me and login_of(pr) == me:
         return None
@@ -87,13 +89,13 @@ def open_pr(api: Gh, repo: str, head: str, title: str, body_file: str) -> tuple[
     default, home = info["default_branch"], info["full_name"]
     if head == default:
         return "REFUSED", f"{head} is the default branch: there is nothing to open a pull request from"
-    owner = repo.split("/")[0]
-    # The owner's fork, under another name, can have a branch of this name too.
-    existing = [pr for pr in api(f"repos/{repo}/pulls?state=open&head={owner}:{head}")
-                if (pr["head"].get("repo") or {}).get("full_name") == home]
+    # Quoted: in a URL, "fix#12" would otherwise ask for "fix". What comes back is compared with
+    # what was asked, and the owner's fork can have a branch of this name too.
+    existing = [pr for pr in api(f"repos/{repo}/pulls?state=open&head={home.split('/')[0]}:{quote(head, safe='/')}")
+                if pr["head"]["ref"] == head and (pr["head"].get("repo") or {}).get("full_name") == home]
     moved = ""
     if existing:
-        refusal = not_ours(api, existing)
+        refusal = not_ours(api, existing, default)
         if refusal:
             return "REFUSED", refusal
         pr, word = existing[0], "EXISTS"

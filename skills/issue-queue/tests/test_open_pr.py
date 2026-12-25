@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import unquote
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "open_pr.py"
 spec = importlib.util.spec_from_file_location("open_pr", SCRIPT)
@@ -44,7 +45,8 @@ class FakeApi:
         if path == f"repos/{REPO}":
             return {"default_branch": self.default, "full_name": REPO}
         if path.startswith(f"repos/{REPO}/pulls?"):
-            return [p for p in self.prs.values() if path.endswith(f"head=owner:{p['head']['ref']}")]
+            asked = path.split("#")[0].split("head=owner:")[1]  # as a URL is read
+            return [p for p in self.prs.values() if unquote(asked) == p["head"]["ref"]]
         if path == f"repos/{REPO}/pulls":  # POST: create
             self.writes.append(args)
             if self.refuse:
@@ -118,6 +120,17 @@ class OpenPr(unittest.TestCase):
         api = FakeApi(existing=made(5, "claude/app-first", author="watcher"))
         api.prs[6] = made(6, "main")
         self.assertEqual(self.run_it(api)[1].split()[:2], ["EXISTS", "#6"])
+
+    def test_the_one_that_needs_no_move_is_taken_first(self):
+        api = FakeApi(existing=made(5, "claude/app-first"))
+        api.prs[6] = made(6, "main")
+        self.assertEqual((self.run_it(api)[1].split()[:2], api.writes), (["EXISTS", "#6"], []))
+
+    def test_a_branch_name_cannot_be_cut_short(self):
+        api = FakeApi(existing=made(5, "other", head="fix"))
+        code, out = self.run_it(api, head="fix#12")
+        self.assertEqual((code, out.split()[:2], api.prs[5]["base"]["ref"]), (0, ["OPENED", "#7"], "other"))
+        self.assertEqual(self.run_it(FakeApi(existing=made(5, "main", head="fix#12")), head="fix#12")[1].split()[0], "EXISTS")
 
     def test_an_account_github_does_not_name_adopts_nothing(self):
         api = FakeApi(existing=made(5, "main"), me=None)
