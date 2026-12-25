@@ -206,14 +206,16 @@ holds up its lane. Two ways to let a run through:
   always proceed, nothing asks you before any command, and that includes a push, a merge, and a
   release.
 - **Or keep approvals and allowlist only the read-only scripts**, each by its full path, so you
-  are still asked before everything that can write:
+  are still asked before a push, a merge, or a release:
   - `python3 <skill-dir>/scripts/scan_queue.py`
   - `python3 <skill-dir>/scripts/prepush_check.py`
   - `python3 <skill-dir>/scripts/ledger_check.py`
 
-  This holds only while an agent cannot change those files without asking you. The other scripts
-  are left out because each has an option that changes something (`landed.py --opened` moves a
-  pull request, for one), and a prefix cannot leave an option out.
+  Most of the others are left out because they have an option that changes something
+  (`landed.py --opened` moves a pull request, for one), and a prefix cannot leave an option out.
+  This is no barrier to an agent that can write to the scripts' folder or to the clone's
+  `.git/config` without asking you, and a redirect (`> file`) after an allowed command may go
+  unasked too.
 
 Expect many approvals with the second way. A shorter prefix is not a safe shortcut, because the
 allowlist matches how a command starts and not what it does:
