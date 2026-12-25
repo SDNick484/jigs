@@ -82,6 +82,8 @@ mkdir -p <path>/.queue
 gh api repos/<OWNER/REPO>/issues/<N> -q .body > <path>/.queue/ISSUE.md
 ```
 
+`<base-branch>` is a branch this run made, or the branch of an open PR that may be a base (`SKILL.md`, 1b). Never fetch a fork's branch or `pull/<N>/head` for it, and never use a PR `scan_queue.py` marks `never a base`: the `pip install` and the import below that line run whatever the branch contains, on this machine.
+
 `--path-format=absolute` matters: without it git prints `.git/info/exclude` relative to `<clone>`, and from any other directory the two lines after it read and write a different file (or another repository's). The exclude file is shared by every worktree of the clone, so both entries are written once.
 
 Saving the issue body during setup means no worker calls the API: one fewer command per worker, and one fewer thing to hit the proxy's limit.
@@ -114,7 +116,7 @@ Stage is one of: `dispatched`, `handed back`, `checked` (the pre-push check pass
 
 Not in the ledger: commit SHAs and CI state. Read those from `git` and `ci_state.py` each time. A SHA copied into a table is wrong after the first restack, and a "green" written down an hour ago is an agent's word about CI.
 
-On resuming (a compacted context, a new session, or the owner saying "merged"), read the ledger, then `git worktree list` and the open PRs. Where the ledger and git or GitHub disagree, they are right: correct the ledger and say what differed. Never dispatch an issue again when its branch has commits past where it started, or it has an open PR.
+On resuming (a compacted context, a new session, or the owner saying "merged"), read the ledger, then `git worktree list` and the open PRs. Where the ledger and git or GitHub disagree, they are right: correct the ledger and say what differed. Never dispatch an issue again when its branch has commits past where it started, or `scan_queue.py` shows an open PR for it.
 
 ## Pre-push check (step 1e, before pushing a branch or building on it)
 

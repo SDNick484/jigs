@@ -89,16 +89,22 @@ class Patterns(unittest.TestCase):
         )
 
 
+def gh_error(code: int) -> subprocess.CalledProcessError:
+    return subprocess.CalledProcessError(1, "gh", stderr=f"gh: Not Found (HTTP {code})")
+
+
 class FakeGh:
     """Answers scan_queue.gh(path). `tree` is the set of paths on the default branch, or None
-    for a repository with no commits."""
+    for a repository with no commits. `permissions` is what the permission endpoint answers per
+    login; an exception in it is raised, and a login that is not in it gets a 404."""
 
-    def __init__(self, issues, tree=frozenset(), pulls=(), repo=None):
+    def __init__(self, issues, tree=frozenset(), pulls=(), repo=None, permissions=None):
         self.issues, self.tree, self.pulls = issues, tree, list(pulls)
         self.repo = {"default_branch": "main", **(repo or {})}
+        self.permissions, self.permission_lookups = permissions or {}, []
 
     def absent(self, code: int):
-        return subprocess.CalledProcessError(1, "gh", stderr=f"gh: Not Found (HTTP {code})")
+        return gh_error(code)
 
     def __call__(self, path: str):
         if path == "repos/owner/repo":
@@ -111,6 +117,13 @@ class FakeGh:
             if path.split("/contents/")[1].split("?")[0] not in self.tree:
                 raise self.absent(404)
             return {"type": "file"}
+        if path.startswith("repos/owner/repo/collaborators/") and path.endswith("/permission"):
+            login = path.split("/")[4]
+            self.permission_lookups.append(login)
+            answer = self.permissions.get(login, self.absent(404))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         if "/issues?" in path:
             return self.issues
         if "/pulls?" in path:
@@ -171,27 +184,67 @@ class DefaultBranch(unittest.TestCase):
 
 
 class Authors(unittest.TestCase):
-    """Anyone can open an issue on a public repository; only a collaborator's is a prompt to run."""
+    """Anyone can open an issue on a public repository; only one from someone who can push is a
+    prompt to run. A member or a collaborator may have read access only."""
 
     OUTSIDE = "**Needs the owner:** no\nText from outside, edits `other.py`."
 
     def test_only_people_who_can_push_are_in_the_queue(self):
         kinds = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None]
-        fake = FakeGh([prompt(n, BODY, kind) for n, kind in enumerate(kinds, 1)], tree={PLAN})
+        fake = FakeGh([prompt(n, BODY, kind, f"author-{n}") for n, kind in enumerate(kinds, 1)], tree={PLAN},
+                      permissions={"author-2": {"permission": "write"}, "author-3": {"permission": "admin"}})
         data = json.loads(scan(fake, "--json"))
         self.assertEqual([r["number"] for r in data["prompts"]], [1, 2, 3])
         self.assertEqual([o["number"] for o in data["prompts_from_outside"]], [4, 5, 6, 7])
+        # The owner needs no lookup, and an outsider gets none.
+        self.assertEqual(fake.permission_lookups, ["author-2", "author-3"])
+
+    def test_a_member_or_collaborator_who_cannot_push_is_left_out(self):
+        refused = {
+            "read": {"permission": "read", "role_name": "read"},
+            "triage": {"permission": "read", "role_name": "triage"},
+            "none": {"permission": "none"},
+            "no permission in the answer": {},
+            "an empty answer": [],
+            "not found": gh_error(404),
+            "not allowed to ask": gh_error(403),
+        }
+        for kind in ("MEMBER", "COLLABORATOR"):
+            for name, answer in refused.items():
+                with self.subTest(association=kind, answer=name):
+                    fake = FakeGh([prompt(1, BODY), prompt(2, self.OUTSIDE, kind, "someone")], tree={PLAN},
+                                  permissions={"someone": answer})
+                    data = json.loads(scan(fake, "--json"))
+                    self.assertEqual([r["number"] for r in data["prompts"]], [1])
+                    self.assertEqual(data["prompts_from_outside"], [{"number": 2, "author": "someone"}])
+                    out = scan(fake)
+                    self.assertIn("#2 has a Prompt: title but its author, someone, is not known to have push access", out)
+                    self.assertNotIn("Text from outside", out)
+                    self.assertNotIn("other.py", out)
+
+    def test_an_author_the_api_does_not_name_is_left_out(self):
+        issue = {**prompt(1, BODY, "MEMBER"), "user": None}
+        data = json.loads(scan(FakeGh([issue], tree={PLAN}), "--json"))
+        self.assertEqual(data["prompts"], [])
+        self.assertEqual(data["prompts_from_outside"], [{"number": 1, "author": "unknown"}])
+
+    def test_the_permission_is_asked_once_per_author(self):
+        fake = FakeGh([prompt(n, BODY, "MEMBER", "someone") for n in (1, 2, 3)], tree={PLAN},
+                      permissions={"someone": {"permission": "write", "role_name": "maintain"}})
+        data = json.loads(scan(fake, "--json"))
+        self.assertEqual([r["number"] for r in data["prompts"]], [1, 2, 3])
+        self.assertEqual(fake.permission_lookups, ["someone"])
 
     def test_an_outside_prompt_is_named_and_its_text_is_not_printed(self):
         fake = FakeGh([prompt(1, BODY), prompt(2, self.OUTSIDE, "NONE", "someone")], tree={PLAN})
         out = scan(fake)
         self.assertIn("owner/repo: 1 open prompt issue(s)", out)
-        self.assertIn("#2 has a Prompt: title but its author, someone, is not a collaborator", out)
+        self.assertIn("#2 has a Prompt: title but its author, someone, is not known to have push access", out)
         self.assertNotIn("Text from outside", out)
         self.assertNotIn("other.py", out)
 
     def test_nothing_is_printed_when_every_author_is_trusted(self):
-        self.assertNotIn("not a collaborator", scan(FakeGh([prompt(1, BODY)], tree={PLAN})))
+        self.assertNotIn("push access", scan(FakeGh([prompt(1, BODY)], tree={PLAN})))
 
 
 class PullRequestBases(unittest.TestCase):
@@ -214,6 +267,90 @@ class PullRequestBases(unittest.TestCase):
     def test_nothing_is_printed_when_every_pr_targets_the_default_branch(self):
         out = scan(FakeGh([prompt(2, BODY)], tree={PLAN}, pulls=self.PULLS[:1]))
         self.assertNotIn("is opened against", out)
+
+
+def pull(number: int, body: str, association: str | None = "OWNER", head: str | None = "owner/repo",
+         kind: str = "User") -> dict:
+    """An open pull request. `head` is the repository its branch is in, None when that is gone."""
+    pr = {"number": number, "body": body, "user": {"login": f"author-{number}", "type": kind},
+          "head": {"ref": "work", "repo": head and {"full_name": head}},
+          "base": {"ref": "main", "repo": {"full_name": "owner/repo"}}}
+    return pr if association is None else {**pr, "author_association": association}
+
+
+class PullRequestStanding(unittest.TestCase):
+    """Whether an issue is being worked, and whether another may start from that work, are two
+    questions: a worktree made from a pull request's branch installs and runs what is in it."""
+
+    FORK = "someone/repo"
+    NEXT = "**Runs after:** none\n**Builds on:** #12\n**Needs the owner:** no"
+
+    def scan(self, *pulls: dict) -> tuple[dict, str]:
+        fake = FakeGh([prompt(12, BODY), prompt(13, self.NEXT)], tree={PLAN}, pulls=pulls)
+        return json.loads(scan(fake, "--json")), scan(fake)
+
+    def assert_in_progress_not_a_base(self, pr: dict, why: str):
+        data, out = self.scan(pr)
+        self.assertEqual(data["prompts"][0]["open_pr"], [40])
+        self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [40])
+        self.assertEqual(data["prs_never_a_base"], [{"number": 40, "closes": [12], "in_progress": True, "why": why}])
+        self.assertIn(f"PR #40 (closes #12) is never a base: {why}. Do not start work from its branch. "
+                      "It counts as work in progress.", out)
+        self.assertIn("already has open PR(s): [40]; never a base: [40]", out)
+
+    def assert_not_counted(self, pr: dict):
+        data, out = self.scan(pr)
+        why = "its author, author-40, is not a collaborator"
+        self.assertEqual(data["prompts"][0]["open_pr"], [])
+        self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [])
+        self.assertEqual(data["prs_never_a_base"], [{"number": 40, "closes": [12], "in_progress": False, "why": why}])
+        self.assertIn(f"PR #40 (closes #12) is never a base: {why}. Do not start work from its branch. "
+                      "Not counted as work in progress.", out)
+        self.assertNotIn("already has open PR(s)", out)
+
+    def test_a_branch_here_from_someone_who_can_push_is_in_progress_and_a_base(self):
+        for kind in ("OWNER", "MEMBER", "COLLABORATOR"):
+            with self.subTest(association=kind):
+                data, out = self.scan(pull(40, "Closes #12", kind))
+                self.assertEqual(data["prompts"][0]["open_pr"], [40])
+                self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [])
+                self.assertEqual(data["prs_never_a_base"], [])
+                self.assertIn("already has open PR(s): [40]\n", out)
+                self.assertNotIn("never a base", out)
+
+    def test_a_pr_from_a_fork_is_never_a_base(self):
+        for kind in ("OWNER", "MEMBER", "COLLABORATOR"):
+            with self.subTest(association=kind):
+                self.assert_in_progress_not_a_base(
+                    pull(40, "Closes #12", kind, self.FORK), "its branch is not in this repository")
+        for kind in ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None):
+            with self.subTest(association=kind):
+                self.assert_not_counted(pull(40, "Closes #12", kind, self.FORK))
+
+    def test_a_pr_whose_fork_was_deleted_is_read_as_a_fork(self):
+        self.assert_in_progress_not_a_base(
+            pull(40, "Closes #12", "COLLABORATOR", None), "its branch is not in this repository")
+        self.assert_not_counted(pull(40, "Closes #12", "NONE", None))
+
+    def test_a_bots_branch_here_is_in_progress_and_never_a_base(self):
+        for kind in ("CONTRIBUTOR", "NONE", None):
+            with self.subTest(association=kind):
+                self.assert_in_progress_not_a_base(pull(40, "Fixes #12", kind, kind="Bot"), "a bot opened it")
+
+    def test_a_bots_pr_from_a_fork_is_an_outsiders(self):
+        self.assert_not_counted(pull(40, "Fixes #12", "NONE", self.FORK, kind="Bot"))
+
+    def test_an_outsiders_pr_does_not_hide_or_replace_the_real_one(self):
+        data, _ = self.scan(pull(40, "Closes #12"), pull(41, "Closes #12", "NONE", self.FORK))
+        self.assertEqual(data["prompts"][0]["open_pr"], [40])
+        self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [])
+        self.assertEqual([p["number"] for p in data["prs_never_a_base"]], [41])
+
+    def test_a_pr_that_closes_nothing_is_listed_only_when_a_prompt_names_it(self):
+        fork = pull(40, "A small fix", "NONE", self.FORK)
+        self.assertEqual(self.scan(fork)[0]["prs_never_a_base"], [])
+        out = scan(FakeGh([prompt(13, self.NEXT.replace("#12", "#40"))], pulls=[fork]))
+        self.assertIn("PR #40 is never a base: its author, author-40, is not a collaborator", out)
 
 
 class DeleteBranchesOnMerge(unittest.TestCase):

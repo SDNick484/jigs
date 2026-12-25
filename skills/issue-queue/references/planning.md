@@ -4,11 +4,11 @@
 
 Apply in this order; the first that matches decides the group.
 
-1. **Already has an open PR** (`scan_queue.py` shows `open_pr`): in progress. Not started again.
+1. **Already has an open PR** (`scan_queue.py` shows `open_pr`): in progress. Not started again, also when that PR is marked `never a base`. A PR the script prints as `Not counted as work in progress` is not in `open_pr`: sort its issue as if it had no PR.
 2. **Header `Needs the owner: before starting`**, or prose that needs them before any work ("needs the owner at home", "Before starting, check with the owner"): **needs the owner**. Write the question they have to answer, taken from the issue.
 3. **Publishes or tags** (PyPI, a release tag, a deploy) even if the prose doesn't say "owner": **needs the owner**, placed last. A publish is irreversible, and what it should contain depends on what else merges first.
 4. **Header `Runs after: #N` with #N still open**, or prose "run after #N": **blocked on #N**.
-5. **Header `Builds on: #N`**: if #N is merged, ignore the line. If #N is in this run or has an open PR, this issue **stacks on #N** and runs in #N's lane. If #N is held (blocked, or needs the owner), this issue is held with it.
+5. **Header `Builds on: #N`**: if #N is merged, ignore the line. If #N is in this run or has an open PR that may be a base, this issue **stacks on #N** and runs in #N's lane. If #N is not in this run and every open PR for it is marked `never a base`, this issue is **blocked on #N** until one of them merges: never start it from a fork's branch or from a PR so marked (`SKILL.md`, 1b). If #N is held (blocked, or needs the owner), this issue is held with it.
 6. **Premise at risk**: another open issue's outcome can invalidate this one's design. Signs: `scan_queue.py` lists a shared identifier (an assumption id, a field name, a tool name) between the two, and the other issue verifies, measures or decides that identifier. Read both passages; if the other issue says this one would need rethinking, it is **blocked on** that issue. If it only adds to the same files, it is a collision (below), not a dependency.
 7. Otherwise: **can run now**.
 
