@@ -179,6 +179,70 @@ class NoBranch(unittest.TestCase):
             ci_state.main([REPO, "7"], api=self.api_failing_with("gh: Not Found (HTTP 404)"))
 
 
+def workflow(conclusion: str, id_: int = 1, workflow_id: int = 1, event: str = "pull_request") -> dict:
+    return {"id": id_, "workflow_id": workflow_id, "event": event, "name": "Tests", "status": "completed",
+            "conclusion": conclusion, "html_url": "https://ci.example.com/run"}
+
+
+class RunsWithoutJobs(unittest.TestCase):
+    """A workflow run that ends before it has a job leaves no check run."""
+
+    def test_waiting_for_approval_is_not_green_although_another_check_passed(self):
+        code, out = verdict(FakeApi(runs=[run("cla")], wf=[workflow("action_required")]))
+        self.assertEqual(code, 1)
+        self.assertIn("Tests (workflow run): waits for approval", out)
+
+    def test_a_workflow_that_did_not_start_is_not_green(self):
+        for conclusion in ("startup_failure", "failure", "timed_out"):
+            self.assertEqual(verdict(FakeApi(runs=[run("cla")], wf=[workflow(conclusion)]))[0], 1, conclusion)
+
+    def test_a_run_that_passed_was_skipped_or_was_replaced_changes_nothing(self):
+        for wf in ([workflow("success")], [workflow("skipped")], [workflow("cancelled")],
+                   [workflow("success", id_=2), workflow("startup_failure", id_=1)]):
+            self.assertEqual(verdict(FakeApi(runs=[run("test")], wf=wf))[0], 0)
+
+    def test_another_event_or_workflow_does_not_replace_it(self):
+        for other in (workflow("success", id_=2, event="pull_request_target"), workflow("success", id_=2, workflow_id=2)):
+            self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("action_required"), other]))[0], 1)
+
+    def test_a_job_cancelled_in_the_queue_is_still_requeue(self):
+        api = FakeApi(runs=[run("t", conclusion="cancelled", id_=9)], jobs={9: {"steps": []}}, wf=[workflow("cancelled")])
+        self.assertEqual(verdict(api)[0], 3)
+
+
+class ManyPages(unittest.TestCase):
+    """GitHub returns at most 100 results at a time and says how many there are."""
+
+    def api(self, key: str, items: list[dict], total: int | None = None):
+        base = FakeApi(runs=[run("test")])
+        keys = {"/check-runs": "check_runs", "/actions/runs": "workflow_runs", "/status": "statuses"}
+
+        def api(*args: str):
+            path = args[0]
+            if key not in path:
+                return base(*args)
+            page = int(path.split("&page=")[1]) if "&page=" in path else 1
+            return {"total_count": len(items) if total is None else total, keys[key]: items[(page - 1) * 100:page * 100]}
+        return api
+
+    def test_a_failure_past_the_first_page_is_failed(self):
+        bad_status = {"context": "z", "state": "failure"}
+        for key, items in (("/check-runs", [run("t")] * 150 + [run("z", conclusion="failure")]),
+                           ("/status", [{"context": "a", "state": "success"}] * 100 + [bad_status]),
+                           ("/actions/runs", [workflow("success", id_=n, workflow_id=n) for n in range(2, 252)]
+                            + [workflow("action_required", id_=1)])):
+            self.assertEqual(verdict(self.api(key, items))[0], 1, key)
+
+    def test_all_pages_passing_is_green(self):
+        self.assertEqual(verdict(self.api("/check-runs", [run("t")] * 200))[0], 0)
+
+    def test_fewer_results_than_github_counts_is_never_green(self):
+        for key in ("/check-runs", "/status", "/actions/runs"):
+            code, out = verdict(self.api(key, [], total=5))
+            self.assertEqual(code, 2, key)
+            self.assertIn("listed fewer results than it counts", out)
+
+
 class RefInAUrl(unittest.TestCase):
     def test_a_branch_name_cannot_be_cut_short(self):
         asked = []

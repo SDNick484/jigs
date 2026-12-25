@@ -18,13 +18,17 @@ Counts both kinds of result GitHub keeps for a commit: check runs (GitHub Action
 apps) and commit statuses (external CI that reports the older way). Prints one verdict
 line, then one line per check:
   GREEN    every check on the head commit finished success/skipped/neutral, every commit
-           status is success, and no workflow run for that commit is queued or running
+           status is success, and no workflow run for that commit is queued, running,
+           waiting for approval, or broken
   PENDING  something is still queued or running, or nothing has reported yet on a repo
-           that has CI (an agent that says "done" now is wrong)
+           that has CI (an agent that says "done" now is wrong), or GitHub listed fewer
+           results than it says it has
   REQUEUE  the only problem is a job cancelled before any step started: a runner-queue
            problem, not a result. --rerun-queued re-runs exactly those jobs.
-  FAILED   at least one check failed or was cancelled after it started, or a commit
-           status is failure/error
+  FAILED   at least one check failed or was cancelled after it started, a commit status is
+           failure/error, or a workflow run ended without running its jobs: it waits for the
+           owner's approval (a pull request from outside), or its file is broken. Those leave
+           no check behind, so the line names the workflow
   NO_CI    nothing reported and the repository has no workflows and no commit statuses:
            there is no CI to wait for. Not a pass; say so and rely on the local gate.
   NO_BRANCH  ref:NAME does not exist: the repository is empty, or has no such branch or
@@ -47,6 +51,14 @@ from urllib.parse import quote
 
 OK = {"success", "skipped", "neutral"}
 EXIT = {"GREEN": 0, "FAILED": 1, "PENDING": 2, "REQUEUE": 3, "NO_CI": 4, "NO_BRANCH": 5}
+# How a workflow run can end without a job, and so without a check run that says so.
+RUN_FAILED = {
+    "action_required": "waits for approval, nothing ran: the owner approves it on GitHub or not",
+    "startup_failure": "could not start: read the workflow file",
+    "failure": "failure",
+    "timed_out": "timed out",
+    "stale": "stale",
+}
 # With several targets, the exit code is the verdict that most needs the caller's attention.
 WORST_FIRST = ("FAILED", "NO_BRANCH", "REQUEUE", "PENDING", "NO_CI", "GREEN")
 
@@ -85,13 +97,37 @@ def repo_has_workflows(api: Gh, repo: str) -> bool:
         return True
 
 
+def pages(api: Gh, path: str, key: str) -> tuple[list[dict[str, Any]], bool]:
+    """(every item of a list that comes in pages, whether that is as many as GitHub counts)."""
+    items: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        answer = api(path if page == 1 else f"{path}&page={page}")
+        got = answer.get(key, [])
+        items += got
+        total = answer.get("total_count", len(items))
+        if not got or len(items) >= total:
+            return items, len(items) >= total
+        page += 1
+
+
+def without_a_result(workflow_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The finished runs that did not pass, the latest one per workflow and event: an earlier run
+    of the same workflow on the same commit has been replaced."""
+    latest: dict[Any, dict[str, Any]] = {}
+    for w in sorted(workflow_runs, key=lambda x: x.get("id") or 0):
+        latest[(w.get("workflow_id"), w.get("event"))] = w
+    return [w for w in latest.values() if w["status"] == "completed" and w.get("conclusion") in RUN_FAILED]
+
+
 def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[str, Any]], dict[str, int]]:
     """(verdict, one line per check, the check runs to re-run on REQUEUE, counts)."""
-    runs = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100").get("check_runs", [])
-    wf = api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=50").get("workflow_runs", [])
+    runs, all_runs = pages(api, f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "check_runs")
+    wf, all_wf = pages(api, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
     # The combined status holds the latest status per context; its top-level "state" is
     # "pending" when there are none at all, so read the list, not the summary.
-    statuses = api(f"repos/{repo}/commits/{sha}/status?per_page=100").get("statuses", [])
+    statuses, all_statuses = pages(api, f"repos/{repo}/commits/{sha}/status?per_page=100", "statuses")
+    complete = all_runs and all_wf and all_statuses
 
     pending: list[Any] = []
     failed: list[Any] = []
@@ -116,10 +152,16 @@ def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[st
             failed.append(s)
         lines.append(f"  {s['context']} (status): {state}  {s.get('target_url') or ''}".rstrip())
     open_wf = [w for w in wf if w["status"] != "completed"]
+    for w in without_a_result(wf):
+        failed.append(w)
+        lines.append(f"  {w.get('name') or w.get('path') or 'a workflow'} (workflow run): "
+                     f"{RUN_FAILED[w['conclusion']]}  {w.get('html_url') or ''}".rstrip())
+    if not complete:
+        lines.append("  GitHub listed fewer results than it counts: read this commit's checks on GitHub")
 
     if failed:
         verdict = "FAILED"
-    elif pending or open_wf:
+    elif pending or open_wf or not complete:
         verdict = "PENDING"
     elif not runs and not statuses:
         # Nothing has reported. Either CI has not started yet, or there is none.
