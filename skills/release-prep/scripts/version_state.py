@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -210,19 +211,30 @@ def read_changelog(tree: Tree) -> dict[str, Any] | None:
 
 
 def default_branch(root: Path) -> tuple[str | None, str | None]:
-    """(branch name, the ref to read it at). `origin/<name>` when the checkout has it."""
+    """(branch name, the full ref to read it at): under refs/remotes/origin/ when the checkout has it.
+
+    The remote chooses this name, and "a/--output=x" is a legal one. Git is only ever given the full
+    ref, which cannot start with a dash and so cannot be read as an option."""
     head = git(root, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
-    name = head.strip().rsplit("/", 1)[-1] if head else None
+    name = head.strip().removeprefix("refs/remotes/origin/") if head else None
     if name is None:
         name = next((n for n in ("main", "master")
                      if git(root, "rev-parse", "-q", "--verify", f"refs/heads/{n}") is not None), None)
     if name is None:
-        cur = git(root, "symbolic-ref", "-q", "--short", "HEAD")
-        name = cur.strip() if cur else None
+        cur = git(root, "symbolic-ref", "-q", "HEAD")
+        name = cur.strip().removeprefix("refs/heads/") if cur else None
     if name is None:
         return None, None
-    remote = git(root, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}") is not None
-    return name, f"origin/{name}" if remote else name
+    remote = f"refs/remotes/origin/{name}"
+    here = git(root, "rev-parse", "-q", "--verify", remote) is not None
+    return name, remote if here else f"refs/heads/{name}"
+
+
+def shown(ref: str) -> str:
+    """The ref as a reader writes it (origin/main, main), kept whole when the short form would start
+    with a dash, and quoted for a shell: it is printed inside commands to copy."""
+    short = ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
+    return shlex.quote(ref if short.startswith("-") else short)
 
 
 def latest_tag(root: Path, ref: str) -> tuple[str, str] | None:
@@ -276,21 +288,23 @@ def parse_ci(stdout: str, stderr: str) -> tuple[str, str, str]:
 
 def build(root: Path, ref: str | None = None, slug: str | None = None, ci: Ci | None = run_ci) -> dict[str, Any]:
     """Read everything and decide. `ci` is None for --no-ci."""
-    branch, branch_ref = default_branch(root)
+    branch, full_ref = default_branch(root)
+    branch_ref = shown(full_ref) if full_ref else None  # for people; git gets full_ref
     tree = Tree(root, ref)
     places, notes = find_places(tree)
     changelog = read_changelog(tree)
     if changelog and changelog["heading"]:
         places.append({"where": f"{changelog['path']} newest heading", "value": changelog["heading"], "kind": "changelog"})
     present, rule_hits = rules_notes(tree)
-    tag = latest_tag(root, branch_ref) if branch_ref else None
+    tag = latest_tag(root, full_ref) if full_ref else None
 
     commits: list[str] = []
     merges = 0
-    if branch_ref:
-        span = f"{tag[0]}..{branch_ref}" if tag else branch_ref
-        commits = (git(root, "log", "--no-merges", "--format=%h %s", span) or "").splitlines()
-        merges = len((git(root, "log", "--merges", "--format=%h", span) or "").split())
+    if full_ref:
+        span = f"{tag[0]}..{full_ref}" if tag else full_ref
+        # The last "--": a tracked file with the ref's name would otherwise make the argument ambiguous.
+        commits = (git(root, "log", "--no-merges", "--format=%h %s", "--end-of-options", span, "--") or "").splitlines()
+        merges = len((git(root, "log", "--merges", "--format=%h", "--end-of-options", span, "--") or "").split())
 
     values = sorted({p["value"] for p in places}, key=version_key)
     agree = len(values) <= 1
@@ -309,14 +323,14 @@ def build(root: Path, ref: str | None = None, slug: str | None = None, ci: Ci | 
         stop.append(f"the newest tag {tag[0]} is ahead of the stated version {version}: "
                     "a tag was made without the files being bumped, or a bump was lost")
 
-    head_local = (git(root, "rev-parse", "-q", "--verify", branch_ref) or "").strip() if branch_ref else ""
+    head_local = (git(root, "rev-parse", "-q", "--verify", full_ref) or "").strip() if full_ref else ""
     cur = (git(root, "rev-parse", "-q", "--verify", "HEAD") or "").strip()
     if branch_ref and cur and head_local and cur != head_local and not ref:
         out_notes.append(f"the checkout is not at {branch_ref}: the files were read from the working tree; "
                          f"add --ref {branch_ref} to read them there")
     if not ref and (git(root, "status", "--porcelain") or "").strip():
         out_notes.append("the working tree has uncommitted changes, and they are what was read")
-    if branch_ref and not branch_ref.startswith("origin/"):
+    if full_ref and not full_ref.startswith("refs/remotes/"):
         out_notes.append(f"no origin/{branch} here: the local {branch} was read, and it may not match GitHub")
 
     quiet = not places and tag is None
