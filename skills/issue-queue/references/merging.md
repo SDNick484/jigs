@@ -41,7 +41,7 @@ Merging is one command, so that it is done the same way every time and the check
 python3 <skill-dir>/scripts/merge_pr.py OWNER/REPO <PR> --head <branch from the ledger> --apply
 ```
 
-It refuses unless the PR is open, is this run's branch, targets the default branch, has no conflict, and `ci_state.py` says `GREEN` for the exact commit it then merges. It merges with a merge commit and confirms the merge landed. `REFUSED` is final for this run: never merge that PR another way (the web API by hand, a squash, an administrator override). Without `--apply` it only says what it would do.
+It refuses unless the PR is open, is this run's branch (in this repository, not a fork's branch of the same name), targets the default branch, has no conflict, and `ci_state.py` says `GREEN` for the exact commit it then merges. It merges with a merge commit and confirms the merge landed. `REFUSED` is final for this run: never merge that PR another way (the web API by hand, a squash, an administrator override). Without `--apply` it only says what it would do.
 
 The loop:
 

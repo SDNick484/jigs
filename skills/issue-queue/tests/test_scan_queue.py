@@ -216,6 +216,90 @@ class PullRequestBases(unittest.TestCase):
         self.assertNotIn("is opened against", out)
 
 
+def pull(number: int, body: str, association: str | None = "OWNER", head: str | None = "owner/repo",
+         kind: str = "User") -> dict:
+    """An open pull request. `head` is the repository its branch is in, None when that is gone."""
+    pr = {"number": number, "body": body, "user": {"login": f"author-{number}", "type": kind},
+          "head": {"ref": "work", "repo": head and {"full_name": head}},
+          "base": {"ref": "main", "repo": {"full_name": "owner/repo"}}}
+    return pr if association is None else {**pr, "author_association": association}
+
+
+class PullRequestStanding(unittest.TestCase):
+    """Whether an issue is being worked, and whether another may start from that work, are two
+    questions: a worktree made from a pull request's branch installs and runs what is in it."""
+
+    FORK = "someone/repo"
+    NEXT = "**Runs after:** none\n**Builds on:** #12\n**Needs the owner:** no"
+
+    def scan(self, *pulls: dict) -> tuple[dict, str]:
+        fake = FakeGh([prompt(12, BODY), prompt(13, self.NEXT)], tree={PLAN}, pulls=pulls)
+        return json.loads(scan(fake, "--json")), scan(fake)
+
+    def assert_in_progress_not_a_base(self, pr: dict, why: str):
+        data, out = self.scan(pr)
+        self.assertEqual(data["prompts"][0]["open_pr"], [40])
+        self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [40])
+        self.assertEqual(data["prs_never_a_base"], [{"number": 40, "closes": [12], "in_progress": True, "why": why}])
+        self.assertIn(f"PR #40 (closes #12) is never a base: {why}. Do not start work from its branch. "
+                      "It counts as work in progress.", out)
+        self.assertIn("already has open PR(s): [40]; never a base: [40]", out)
+
+    def assert_not_counted(self, pr: dict):
+        data, out = self.scan(pr)
+        why = "its author, author-40, is not a collaborator"
+        self.assertEqual(data["prompts"][0]["open_pr"], [])
+        self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [])
+        self.assertEqual(data["prs_never_a_base"], [{"number": 40, "closes": [12], "in_progress": False, "why": why}])
+        self.assertIn(f"PR #40 (closes #12) is never a base: {why}. Do not start work from its branch. "
+                      "Not counted as work in progress.", out)
+        self.assertNotIn("already has open PR(s)", out)
+
+    def test_a_branch_here_from_someone_who_can_push_is_in_progress_and_a_base(self):
+        for kind in ("OWNER", "MEMBER", "COLLABORATOR"):
+            with self.subTest(association=kind):
+                data, out = self.scan(pull(40, "Closes #12", kind))
+                self.assertEqual(data["prompts"][0]["open_pr"], [40])
+                self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [])
+                self.assertEqual(data["prs_never_a_base"], [])
+                self.assertIn("already has open PR(s): [40]\n", out)
+                self.assertNotIn("never a base", out)
+
+    def test_a_pr_from_a_fork_is_never_a_base(self):
+        for kind in ("OWNER", "MEMBER", "COLLABORATOR"):
+            with self.subTest(association=kind):
+                self.assert_in_progress_not_a_base(
+                    pull(40, "Closes #12", kind, self.FORK), "its branch is not in this repository")
+        for kind in ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None):
+            with self.subTest(association=kind):
+                self.assert_not_counted(pull(40, "Closes #12", kind, self.FORK))
+
+    def test_a_pr_whose_fork_was_deleted_is_read_as_a_fork(self):
+        self.assert_in_progress_not_a_base(
+            pull(40, "Closes #12", "COLLABORATOR", None), "its branch is not in this repository")
+        self.assert_not_counted(pull(40, "Closes #12", "NONE", None))
+
+    def test_a_bots_branch_here_is_in_progress_and_never_a_base(self):
+        for kind in ("CONTRIBUTOR", "NONE", None):
+            with self.subTest(association=kind):
+                self.assert_in_progress_not_a_base(pull(40, "Fixes #12", kind, kind="Bot"), "a bot opened it")
+
+    def test_a_bots_pr_from_a_fork_is_an_outsiders(self):
+        self.assert_not_counted(pull(40, "Fixes #12", "NONE", self.FORK, kind="Bot"))
+
+    def test_an_outsiders_pr_does_not_hide_or_replace_the_real_one(self):
+        data, _ = self.scan(pull(40, "Closes #12"), pull(41, "Closes #12", "NONE", self.FORK))
+        self.assertEqual(data["prompts"][0]["open_pr"], [40])
+        self.assertEqual(data["prompts"][0]["open_pr_never_a_base"], [])
+        self.assertEqual([p["number"] for p in data["prs_never_a_base"]], [41])
+
+    def test_a_pr_that_closes_nothing_is_listed_only_when_a_prompt_names_it(self):
+        fork = pull(40, "A small fix", "NONE", self.FORK)
+        self.assertEqual(self.scan(fork)[0]["prs_never_a_base"], [])
+        out = scan(FakeGh([prompt(13, self.NEXT.replace("#12", "#40"))], pulls=[fork]))
+        self.assertIn("PR #40 is never a base: its author, author-40, is not a collaborator", out)
+
+
 class DeleteBranchesOnMerge(unittest.TestCase):
     """The setting the plan suggests when a run stacks: with it on, GitHub moves a pull request off a
     branch that was deleted on merge. GitHub shows it only to a token that can administer the repository."""

@@ -15,12 +15,14 @@ spec.loader.exec_module(merge_pr)
 
 REPO = "owner/repo"
 SHA = "a" * 40
+HERE = {"full_name": REPO}
 
 
 class FakeApi:
     def __init__(self, *, pr=None, conclusion="success", status="completed", refuse=None, lands=True, workflows=1):
         self.pr = {"state": "open", "merged": False, "draft": False, "mergeable": True,
-                   "head": {"ref": "claude/app-x", "sha": SHA}, "base": {"ref": "main"}, **(pr or {})}
+                   "head": {"ref": "claude/app-x", "sha": SHA, "repo": HERE},
+                   "base": {"ref": "main", "repo": HERE}, **(pr or {})}
         self.conclusion, self.status, self.refuse, self.lands, self.workflows = conclusion, status, refuse, lands, workflows
         self.puts: list[tuple[str, ...]] = []
 
@@ -85,9 +87,12 @@ class MergePr(unittest.TestCase):
             ("a draft", {"pr": {"draft": True}}),
             ("already merged", {"pr": {"merged": True, "state": "closed"}}),
             ("closed", {"pr": {"state": "closed"}}),
-            ("not main", {"pr": {"base": {"ref": "claude/app-below"}}}),
+            ("not main", {"pr": {"base": {"ref": "claude/app-below", "repo": HERE}}}),
             ("conflicts with main", {"pr": {"mergeable": False}}),
-            ("not the branch this run has", {"pr": {"head": {"ref": "someone/else", "sha": SHA}}}),
+            ("not the branch this run has", {"pr": {"head": {"ref": "someone/else", "sha": SHA, "repo": HERE}}}),
+            ("is in outsider/repo, not owner/repo",
+             {"pr": {"head": {"ref": "claude/app-x", "sha": SHA, "repo": {"full_name": "outsider/repo"}}}}),
+            ("no longer exists", {"pr": {"head": {"ref": "claude/app-x", "sha": SHA, "repo": None}}}),
         ]
         for needle, kwargs in cases:
             with self.subTest(needle):

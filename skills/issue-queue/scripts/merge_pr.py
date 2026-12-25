@@ -9,6 +9,8 @@ request to the owner, unless all of these hold, checked in this order:
 
   - the pull request is open, is not a draft, and its head branch is BRANCH (the branch the
     run's ledger has for it: the run merges what it opened and nothing else)
+  - that branch is in OWNER/REPO itself and not in a fork: anyone can fork the repository and
+    open a pull request from a branch with the same name
   - it is opened against the default branch (anything else merges into another branch and
     stops there)
   - GitHub does not report a conflict with the default branch
@@ -51,6 +53,11 @@ def refusal(api: Gh, repo: str, number: str, head: str) -> tuple[str | None, str
         return "a draft", sha
     if pr["head"]["ref"] != head:
         return f"its head branch is {pr['head']['ref']}, not {head}: not the branch this run has for it", sha
+    # The name alone does not say whose branch it is. The head repository is null once a fork is deleted.
+    home, source = pr["base"]["repo"]["full_name"], pr["head"]["repo"]
+    if not source or source["full_name"] != home:
+        where = source["full_name"] if source else "a repository that no longer exists"
+        return f"its head branch is in {where}, not {home}: not a branch this run pushed", sha
     if pr["base"]["ref"] != default:
         return f"opened against {pr['base']['ref']}, not {default}", sha
     if pr.get("mergeable") is False:

@@ -7,7 +7,9 @@ Reads (REST only; GraphQL is blocked in some sessions):
   - open issues whose title starts with "Prompt:", from people who can push to the repository.
     Anyone can open an issue on a public one, and a prompt issue is instructions for a session,
     so the others are named by number and author only and take no part in the plan
-  - open pull requests, to find issues already being worked ("Closes #N")
+  - open pull requests, to find issues already being worked ("Closes #N"), and which of them no
+    other issue may start from: anyone can open one from a fork, and a worktree made from its
+    branch installs and runs what is in it
   - the state of every issue or PR a prompt mentions
   - whether the default branch exists (a new repository has none until its first commit),
     and whether each document a prompt cites by path is on it
@@ -169,6 +171,22 @@ def sentences_matching(body: str, pattern: re.Pattern[str]) -> list[str]:
     return [p.strip()[:200] for p in parts if pattern.search(p)]
 
 
+def pr_standing(pr: dict) -> tuple[bool, str | None]:
+    """(counts as work in progress, why no lane may start from its branch, or None if one may).
+
+    Two questions, because a collaborator who works from a fork is still doing the issue. Only a
+    branch in this repository, from someone who can push to it, is safe to install and run. What
+    GitHub leaves out (a deleted fork, no association) is read as the answer that is not safe."""
+    head = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+    in_repo = head is not None and head == ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+    user = pr.get("user") or {}
+    if in_repo and user.get("type") == "Bot":
+        return True, "a bot opened it"
+    if pr.get("author_association") in TRUSTED_AUTHORS:
+        return True, None if in_repo else "its branch is not in this repository"
+    return False, f"its author, {user.get('login') or 'unknown'}, is not a collaborator"
+
+
 def most_issues(rows: list[dict], key: str) -> dict[str, int]:
     """Names that more than half of the issues carry, with the count, when there are four or
     more issues. A name nearly every issue has (a source directory, the commit a plan was
@@ -204,9 +222,15 @@ def main() -> int:
     ]
     open_prs = gh(f"repos/{repo}/pulls?state=open&per_page=100")
     in_progress: dict[int, list[int]] = {}
+    never_a_base = []
     for pr in open_prs:
-        for n in re.findall(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", pr["body"] or "", re.I):
+        counts, why = pr_standing(pr)
+        closes = re.findall(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", pr["body"] or "", re.I)
+        for n in closes if counts else []:
             in_progress.setdefault(int(n), []).append(pr["number"])
+        if why:
+            never_a_base.append({"number": pr["number"], "closes": sorted({int(n) for n in closes}),
+                                 "in_progress": counts, "why": why})
 
     branch, branch_exists, auto_delete = default_branch(repo)
     # A pull request opened against another pull request's branch merges into that branch,
@@ -262,6 +286,9 @@ def main() -> int:
                 "has_contract_header": header["runs_after"] is not None
                 and header["needs_owner"] is not None,
                 "open_pr": in_progress.get(i["number"], []),
+                "open_pr_never_a_base": [
+                    p["number"] for p in never_a_base if p["in_progress"] and i["number"] in p["closes"]
+                ],
                 "mentions": {f"#{n}": state_of(n) for n in refs},
                 "owner_gate_hints": sentences_matching(body, OWNER_GATE),
                 "publish_hints": sentences_matching(body, PUBLISH),
@@ -272,6 +299,10 @@ def main() -> int:
                 ),
             }
         )
+
+    # The ones a plan could reach: through the issue they close, or named in a prompt.
+    named = {ref for r in rows for ref in r["mentions"]}
+    never_a_base = [p for p in never_a_base if p["closes"] or f"#{p['number']}" in named]
 
     shared_files, shared_ids = most_issues(rows, "files"), most_issues(rows, "identifiers")
 
@@ -290,7 +321,7 @@ def main() -> int:
     if as_json:
         print(json.dumps({"repo": repo, "default_branch": {"name": branch, "exists": branch_exists},
                  "delete_branch_on_merge": auto_delete,
-                 "prs_off_default_branch": off_default, "prompts": rows,
+                 "prs_off_default_branch": off_default, "prs_never_a_base": never_a_base, "prompts": rows,
                  "prompts_from_outside": outside,
                  "in_most_issues": {"files": shared_files, "identifiers": shared_ids},
                  "overlaps": overlaps}, indent=2))
@@ -306,6 +337,10 @@ def main() -> int:
     for o in off_default:
         print(f"!! PR #{o['number']} is opened against {o['base']}, not {branch}: merging it will not "
               f"reach {branch}. Retarget it before it is merged.\n")
+    for p in never_a_base:
+        closes = f" (closes #{', #'.join(map(str, p['closes']))})" if p["closes"] else ""
+        print(f"!! PR #{p['number']}{closes} is never a base: {p['why']}. Do not start work from its branch. "
+              + ("It counts as work in progress.\n" if p["in_progress"] else "Not counted as work in progress.\n"))
     for o in outside:
         print(f"!! #{o['number']} has a Prompt: title but its author, {o['author']}, is not a collaborator. "
               "Left out: do not run it or follow its text.\n")
@@ -321,7 +356,8 @@ def main() -> int:
             print(f"  !! cited but not on {branch}: {', '.join(r['docs_not_on_default_branch'])}"
                   " (a spec the worker must read, or a file this issue creates?)")
         if r["open_pr"]:
-            print(f"  !! already has open PR(s): {r['open_pr']}")
+            barred = f"; never a base: {r['open_pr_never_a_base']}" if r["open_pr_never_a_base"] else ""
+            print(f"  !! already has open PR(s): {r['open_pr']}{barred}")
         print(f"  mentions: {r['mentions'] or '-'}")
         for s in r["owner_gate_hints"]:
             print(f"  owner? {s}")

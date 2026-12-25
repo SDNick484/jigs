@@ -6,7 +6,14 @@ Everything here happens in a clone in a scratch folder, at the commit the live a
 git clone <repo url> <scratch>/app && git -C <scratch>/app checkout <running commit>
 ```
 
-Start the copy on a loopback port, with its own empty data folder and no real credentials, so it can neither reach the live data nor call an outside service.
+Check out only that commit, or the branch of a pull request that `open_work.py` lists as `inside`. The branch of one listed as `outside` is never checked out, installed, or started.
+
+Give the copy its own empty data folder and no real credentials, so that its settings lead to nothing live. **That is not isolation, and neither is a loopback port.** Install hooks, start-up code, and every dependency still run as your user: they can read the home folder (the `gh` token, SSH keys, `~/.config/perf-check`) and connect to any address. So install and start the copy in a container, or as a separate user, with:
+
+- **no access to the home folder**: mount the clone and the empty data folder, and nothing else;
+- **no outbound network** while it runs. Only the install step may download, and it sees no home folder either. With Docker on Linux, a network made with `docker network create --internal` does this, except for services this machine itself offers on all its addresses. The copy is then reached at the container's own address, so use that in place of `127.0.0.1` below.
+
+If this machine has no way to do that, ask the owner before starting the copy. Without it, change the response in the browser (below), or call the result an estimate.
 
 ## A slow route
 
@@ -37,7 +44,7 @@ python3 <skill-dir>/scripts/perf_check.py APP --scratch http://127.0.0.1:PORT --
 python3 <skill-dir>/scripts/perf_check.py APP --scratch http://127.0.0.1:PORT --only /gallery   # compared with the run before
 ```
 
-Start the changed copy on the same port. Another port is another URL, and runs of two URLs are not compared.
+Start the changed copy at the same address and port. Another one is another URL, and runs of two URLs are not compared.
 
 First check that the copy shows the problem. If it does not, the data or the settings differ from the live app, and a "fix" there proves nothing. The commit stays the same in both runs, and the comparison says so; keep the change as a patch for the issue.
 
