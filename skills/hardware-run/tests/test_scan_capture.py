@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,6 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import scan_capture as sc  # noqa: E402
+
+SCRIPT = Path(sc.__file__)
 
 LAN_IP = ".".join(["10", "20", "30", "40"])
 PUBLIC_IP = ".".join(["8", "8", "4", "4"])
@@ -127,6 +131,19 @@ class ShapeTests(unittest.TestCase):
         for text in ("addr:2001:db8::1", "std::dec", "code::beef", "at 12:30:00:", "a::b::c", "192.000.002.007", "300.1.1.1"):
             self.assertEqual(found(text), [], text)
 
+    def test_an_address_next_to_something_else_is_still_one(self):
+        for text in (f"{LAN_IP}:80:80", f"{LAN_IP}:12:30:45 GET /", f"{LAN_IP}-12-25", f"listen {LAN_IP}:53:53/udp",
+                     "fd00:" + "10:20:30::5", "2606:" + "4700:10:20:30::1", "client_" + GLOBAL_V6, GLOBAL_V6 + "_eth0"):
+            self.assertEqual(found(text), ["ip"], text)
+        for text in ("255.255.255.0", "::ffff:127.0.0.1", "::ffff:192.0.2.5", "239.255.255.250"):
+            self.assertEqual(found(text), [], text)
+
+    def test_times_hashes_and_blanks_are_not_hardware_addresses(self):
+        for text in ("2026-12-25-10-30-45-12", "01:02:03:04:05:06:07", "commit 3f2a9bc1d2e4", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+            self.assertEqual(found(text), [], text)
+        for key in ("hw_mac", "fwMac"):
+            self.assertEqual(found(BARE_MAC, key), ["mac"], key)
+
     def test_only_a_version_under_a_version_key_is_not_an_address(self):
         for key in ("switch_ip", "switch", "fw_wan_ip", "firmware_server", "releaseHost", "software"):
             self.assertEqual(found(LAN_IP, key), ["ip"], key)
@@ -160,10 +177,14 @@ class ShapeTests(unittest.TestCase):
 class CredentialTests(unittest.TestCase):
     def test_key_names(self):
         for key in ("x-api-key", "client-key", "private-key", "wpa_psk", "pwd", "passcode", "passwords", "password1",
-                    "password_hash", "access_key", "jwt", "bearer", "wifiPassword", "networkKey", "Set-Cookie"):
+                    "password_hash", "access_key", "jwt", "intercom_password", "standbyPassword", "telecom_pass", "localKey",
+                    "auth_key", "passkey", "wifi_password_5g", "wpa_psk_2g", "wifiPassword", "networkKey", "Set-Cookie"):
             self.assertEqual(found("hunter2", key), ["secret-key"], key)
         self.assertEqual((found("1234", "pin"), found(4321, "pinCode")), (["secret-key"], ["secret-key"]))
-        for key, value in (("pin", 4), ("compass", 180), ("bypass", "x1"), ("spinner", "abcd"), ("keyboard", "us"), ("author", "x"),
+        self.assertEqual((found("1234", "DevicePIN"), found("abc123def", "bearer")), (["secret-key"], ["secret-key"]))
+        for key, value in (("pin", "GPIO4"), ("led_pin", "GPIO17"), ("wpa_key_mgmt", "WPA-PSK"), ("network_key_index", 1),
+                           ("sharedKeyboard", "on1"), ("bearer", "lte"), ("PWD", "/root"), ("tokenExpiry", 3600),
+                           ("token_type", "x1"), ("cookieCount", 3), ("pin", 4), ("compass", 180), ("bypass", "x1"), ("spinner", "abcd"), ("keyboard", "us"), ("author", "x"),
                            ("OAuth2PasswordBearer", "roms.read")):
             self.assertEqual(found(value, key), [], key)
 
@@ -172,6 +193,19 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(rules(scan({"params": [{"name": "password", "value": "abc"}]})[1]), [("params[0].value", "secret-key")])
         self.assertEqual(rules(scan({"password": ["abc"]})[1]), [("password[0]", "secret-key")])
         self.assertEqual(rules(scan({"auth": {"mode": "pairing"}, "params": [{"name": "volume", "value": "9"}]})[1]), [])
+
+    def test_an_object_of_credentials(self):
+        self.assertEqual(rules(scan({"passwords": {"guest": "abc"}})[1]), [("passwords.guest", "secret-key")])
+        self.assertEqual(rules(scan({"cookie": {"sid": "abc"}})[1]), [("cookie.sid", "secret-key")])
+        self.assertEqual(rules(scan({"credentials": {"key": "abc", "ok": True}})[1]), [("credentials.key", "secret-key")])
+
+    def test_a_log_with_json_or_xml_in_it(self):
+        for text in (r'recv {\"password\":\"hunter2\"}', '12:00 {"m":"' + MAIL.replace("@", r"\u0040") + '"}',
+                     "<password><![CDATA[hunter2]]></password>", '<setting id="password">hunter2</setting>',
+                     '<param value="hunter2" name="password"/>', "user[password]=hunter2", "Authorization: Bearer abcdefghijk"):
+            with self.subTest(text=text):
+                self.assertEqual(scan(text + "\n", name="debug.log")[0], 1)
+        self.assertEqual(found("up\\n" + LAN_IP), ["ip"])
 
     def test_inside_a_text(self):
         texts = ("https://host.example/state?access_token=abc123", "Authorization: Bearer abc.def-123", f"got {JWT} back",
@@ -186,7 +220,10 @@ class CredentialTests(unittest.TestCase):
     def test_talk_about_a_credential_is_not_one(self):
         for text in ("token: expired", "password required", "auth: ok", "token=<redacted>", "Authorization: Bearer <redacted>",
                      "basic information", "https://user:***@host.example", "<password></password>", "compass: 180", "pin: 4",
-                     "the token bucket: 5 left"):
+                     "the token bucket: 5 left", "pin: GPIO4", "bearer: lte", "PWD=/root", "auth: pending", "auth: idle",
+                     "authorization: granted", "token: refreshed", "password: changed", "self test pass: 12 fail: 0",
+                     "cookies: 3", "max_tokens: 5", "token_expires=3600", "auth: 802.1x", "password=[REDACTED]",
+                     "password: [hidden]", "secret=${SECRET}", "token=%s"):
             self.assertEqual(found(text), [], text)
 
     def test_said_once_under_a_key_that_says_it_too(self):
@@ -221,6 +258,41 @@ class KeyAndNameTests(unittest.TestCase):
         self.assertEqual((code, [f["where"] for f in report["must_fix"]]), (1, ["<file 1>: its name", "<file 1>:a"]))
         code, report = scan({"a": 1}, "--deny", self.deny("front room"), name="Front%20Room.json")
         self.assertEqual([f["rule"] for f in report["must_fix"]], ["deny #1"])
+
+    def test_a_folder_above_is_not_printed_when_it_is_a_finding(self):
+        with tempfile.TemporaryDirectory(prefix="plumbus") as tmp, contextlib.redirect_stdout(io.StringIO()) as out:
+            (Path(tmp) / "a.json").write_text('{"password": "abc"}')
+            self.assertEqual(sc.main([tmp, "--deny", self.deny("plumbus")]), 1)
+        self.assertIn(" a.json:password", out.getvalue())
+        self.assertNotIn("plumbus", out.getvalue())
+
+    def test_a_path_that_goes_up_is_judged_by_what_is_under_it(self):
+        with tempfile.TemporaryDirectory(prefix="plumbus") as tmp, contextlib.redirect_stdout(io.StringIO()):
+            (Path(tmp) / "a.json").write_text("{}")
+            self.assertEqual(sc.main([os.path.relpath(tmp, Path.cwd()), "--deny", self.deny("plumbus")]), 0)
+
+    def test_a_long_hex_id_in_a_key_or_a_file_name_is_reported_and_not_printed(self):
+        bare = UUID.replace("-", "")
+        _, report = scan({f"dev:{bare}": 1}, name=f"{bare}.json")
+        self.assertEqual([f["rule"] for f in report["look_at"]], ["opaque", "opaque"])
+        self.assertNotIn(bare, json.dumps(report))
+
+    def test_a_file_that_cannot_be_read_does_not_end_the_scan(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out:
+            (Path(tmp) / f"a-{BARE_MAC}.json").symlink_to(Path(tmp) / "gone")
+            (Path(tmp) / "b.json").write_text('{"password": "abc"}')
+            self.assertEqual(sc.main([tmp]), 1)
+        self.assertIn("unreadable", out.getvalue())
+        self.assertIn("b.json:password", out.getvalue())
+        self.assertNotIn(BARE_MAC, out.getvalue())
+
+    def test_a_key_cannot_add_a_line_or_break_the_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.json").write_text(json.dumps({"a\nmust fix (0):": {"password": "x1"}, "\ud83d": {"token": "x1"}}))
+            done = subprocess.run([sys.executable, str(SCRIPT), tmp], capture_output=True, text=True, env={**os.environ, "PYTHONIOENCODING": "ascii"})
+        self.assertEqual((done.returncode, done.stderr), (1, ""))
+        self.assertNotIn("\nmust fix (0):", done.stdout)
+        self.assertIn("must fix (2):", done.stdout)
 
     def test_the_folder_a_scan_is_started_in_is_not_a_name_to_commit(self):
         with tempfile.TemporaryDirectory(prefix="plumbus") as tmp:
@@ -292,7 +364,7 @@ class FileTests(unittest.TestCase):
     def test_a_long_value_is_read_quickly(self):
         started = time.monotonic()
         for text in ("a" * 300000, "a." * 150000, "ab:" * 100000, "a@" * 100000, "token" * 60000, "<a " * 100000,
-                     "%25" * 50000, "1." * 100000, "Bearer " * 40000, "://a" * 60000, "a_" * 100000, "name='a' " * 30000, "a=" * 100000, "token=" * 40000):
+                     "%25" * 50000, "1." * 100000, "Bearer " * 40000, "://a" * 60000, "a_" * 100000, "name='a' " * 30000, "\\u0041" * 40000, "value='a' " * 30000, "id='a'>" * 30000, "a=" * 100000, "token=" * 40000):
             with self.subTest(text=text[:8]):
                 scan({"a": text})
         self.assertLess(time.monotonic() - started, 20)

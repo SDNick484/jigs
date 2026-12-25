@@ -17,7 +17,8 @@ the files are checked too, since they are committed with the content):
 
   must fix
     email        an address anywhere in a value, also mid-string
-    ip           an IPv4 or IPv6 address that is not loopback or a documentation range
+    ip           an IPv4 or IPv6 address that is not loopback, multicast, a netmask, or a
+                 documentation range
     mac          a hardware address (aa:bb:cc:dd:ee:ff, aa-bb-..., aabbccddeeff, aabb.ccdd.eeff)
     uuid         a UUID that is not all zeros
     secret-key   a JSON key that names a credential (password, token, secret, ...) with a value
@@ -33,7 +34,8 @@ the files are checked too, since they are committed with the content):
     opaque       a long single token of mixed letters and digits, or 32 hex digits anywhere: often
                  a hash or a device id
 
-A value that is empty, null or already masked (<redacted>, ***, xxxx) is skipped. The output is
+Text is read a line at a time, so a value on the line after its name is not seen. A value that is
+empty, null or already masked (<redacted>, ***, xxxx) is skipped. The output is
 where and which rule, never the value, unless --show is given: tool output ends up in logs and
 transcripts too. A key or a file name that is itself a finding is shown as <key 3> or <file 2>.
 
@@ -56,7 +58,8 @@ from urllib.parse import unquote, unquote_plus
 EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})")
 PLACEHOLDER_DOMAIN = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|example|invalid)$", re.I)
 IPV4 = re.compile(r"(?<![0-9A-Za-z.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9A-Za-z]|\.[0-9])")
-COLONS = re.compile(r"(?<![0-9A-Za-z_])[0-9A-Za-z_]*(?::[0-9A-Za-z_]*){2,}")  # where an IPv6 address can be
+MAPPED = re.compile(r"(?<![0-9A-Za-z:])::ffff:(?=\d{1,3}(?:\.\d{1,3}){3})", re.I)
+COLONS = re.compile(r"(?<![0-9A-Za-z])[0-9A-Za-z]*(?::[0-9A-Za-z]*){2,}")  # where an IPv6 address can be
 # Six pairs, or eight (EUI-64). Longer runs are fingerprints.
 MAC_PAIRS = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2})+(?![0-9A-Fa-f])")
 MAC_BARE = re.compile(r"(?<![0-9A-Za-z])(?:[0-9A-Fa-f]{12}(?![0-9A-Za-z])|[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}(?!\.?[0-9A-Za-z]))")
@@ -65,18 +68,24 @@ UUID = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-F
 HEX_ID = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{32}(?![0-9A-Za-z])")  # a UUID without hyphens, or a hash
 OPAQUE = re.compile(r"^(?:[0-9A-Fa-f]{16,}|[A-Za-z0-9_-]{24,}|[A-Za-z0-9+/]{22,}={1,2})$")
 # Between angle brackets only a label counts as a mask: <redacted>, <hub-id>, <ip 2>.
-MASKED = re.compile(r"^(?:|<(?:[A-Za-z][A-Za-z :_-]{0,30}\d{0,3})?>|\*+|x{3,}|redacted|removed|null|none|n/a)$", re.I)
+MASKED = re.compile(
+    r"^(?:|<(?:[A-Za-z][A-Za-z :_-]{0,30}\d{0,3})?>|\*+|x{3,}|redacted|removed|null|none|n/a|\$\{\w+\}|\{\{\s?\w+\s?\}\}|%\(?\w*\)?s|"
+    r"[\[(](?:redacted|removed|hidden|masked|scrubbed|omitted|filtered|secret|not set|unset|empty|none)[\])])$", re.I)
 DOC_NETS = [
     ipaddress.ip_network(n)
     for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32", "3fff::/20")
 ]
 # Matched against the key in lower case without separators: x-api-key is xapikey.
 SECRET_KEY = re.compile(
-    r"(?<!com)(?<!by)pass(?:word|wd|phrase|code)?s?\d*(?:hash)?$|secret|token|auth(?:orization)?$|cookie|credential|psk$|pwd|jwt|^bearer|"
-    r"(?:api|access|private|client|shared|signing|encryption|security|network|master|wep|wpa|wifi)key"
+    r"pass(?:word|wd|phrase|code)s?(?:hash)?(?:\d.*)?$|(?<!com)(?<!by)pass(?:\d.*)?$|secret|token|auth(?:orization)?$|cookie|"
+    r"credential|psk(?:\d.*)?$|pwd|jwt|"
+    r"(?:api|access|private|client|shared|signing|encryption|security|network|master|wep|wpa|wifi|local|auth|ssh|pass|psk)"
+    r"keys?(?:\d.*)?$|apikey|privatekey"
 )
-# A pin of a chip is a small number; a PIN has four digits or more.
-PIN = re.compile(r"(?:^|[-_. ])pin(?:[-_ ]?[Cc]ode)?$|[a-z]Pin(?:Code)?$|^PIN$")
+# token_type, password_length: about the credential, unless the value looks like one all the same.
+ABOUT = re.compile(r"^(?:type|expir\w*|ttl|count|length|len|max|min|size|status|state|mode|enabled|required|slot|index|mgmt|at|timeout)$")
+# The credentials are the values, whatever their keys: {"passwords": {"guest": "..."}}.
+HOLDER = re.compile(r"^(?:passwords|passphrases|secrets|tokens|cookies?|credentials?|creds|psks)$")
 ID_KEY = re.compile(
     r"e_?mail|user(?:_?name|_?id)?$|account|uuid|guid|serial|mac(?:_?addr(?:ess)?)?$|ssid|session|"
     r"(?:hub|remote|client|household|home|owner)_?id$|lat(?:itude)?$|lon(?:g|gitude)?$|"
@@ -85,7 +94,7 @@ ID_KEY = re.compile(
 )
 # Keys whose values look like addresses but are versions, unless another word says address.
 VERSION_WORD = re.compile(r"^(?:[a-z]*(?:version|versions|firmware)|ver|fw|sw|hw|build|release)$")
-ADDRESS_WORD = re.compile(r"^(?:ip|ipv4|addr|address|host|server|url|uri|gateway|wan|lan|dns)$")
+ADDRESS_WORD = re.compile(r"^(?:ip|ipv4|addr|address|host|server|url|uri|gateway|wan|lan|dns|mac|bssid)$")
 HASH_WORD = re.compile(r"^(?:commit|sha\d*|rev|revision|hash|checksum|etag|crc\d*|digest)$")
 VERSION = re.compile(r"[vV]?\d+(?:\.\d+){3}(?:[-+_ ][\w.()+ -]*)?")
 
@@ -94,13 +103,24 @@ JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY")
 USERINFO = re.compile(r"://[^/\s:@]{0,200}:([^/\s@]{1,200})@")
 # The value is only looked at, so that the next name can stand in it: https://host/?token=...
-NAMED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_.-]{0,60})[\"']?\s{0,8}[=:]\s{0,8}[\"']?(?=([^\s\"'&;,<>]{1,200}|<[^<>]{0,40}>))")
-ELEMENT = re.compile(r"<([A-Za-z][\w:.-]{0,60})(?:\s[^<>]{0,300})?>([^<>]+)<")
-NAME_VALUE = re.compile(r"\b(?:name|key|id)\s?=\s?[\"']([^\"'<>]{1,60})[\"'][^<>]{0,200}?\b(?:value|content)\s?=\s?[\"']([^\"'<>]+)", re.I)
+NAMED = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_.-]{0,60})[\"'\]]?(\s{0,8}[=:]\s{0,8}[\"']?)"
+                   r"(?=([^\s\"'&;,<>]{1,200}|<[^<>]{0,40}>))")
+AUTH_HEADER = re.compile(r"\bauthorization[\"']?\s{0,8}[:=]\s{0,8}[\"']?(?:Bearer|Basic|Digest|Token)\s{1,8}([^\s\"']{1,200})", re.I)
+TEXT = r"(?:\s{0,8}<!\[CDATA\[)?([^<>\]]+)"
+ELEMENT = re.compile(r"<([A-Za-z][\w:.-]{0,60})(?:\s[^<>]{0,300})?>" + TEXT)
+ATTRIBUTE = r"\b(?:name|key|id)\s?=\s?[\"']([^\"'<>]{1,60})[\"']"
+VALUE = r"\b(?:value|content)\s?=\s?[\"']([^\"'<>]+)"
+NAME_VALUE = re.compile(ATTRIBUTE + r"[^<>]{0,200}?" + VALUE, re.I)
+VALUE_NAME = re.compile(VALUE + r"[\"'][^<>]{0,200}?" + ATTRIBUTE, re.I)
+NAMED_ELEMENT = re.compile(ATTRIBUTE + r"[^<>]{0,200}>" + TEXT, re.I)
 # What a log says about a credential, which is not one ("token: expired"), and the schemes, whose
 # token SCHEME reads.
 STATUS = set("""ok true false yes no none null unset set required missing invalid valid expired failed failure success
-    enabled disabled unknown error denied accepted rejected refused incorrect wrong empty bearer basic digest""".split())
+    enabled disabled unknown error denied accepted rejected refused incorrect wrong empty bearer basic digest
+    pending pairing paired granted refreshed received changed updated saved stored sent loaded""".split())
+# "auth: idle", "cookies: 3", "auth: 802.1x": a log line, where the word is not the name of a value.
+WEAK = re.compile(r"(?:auth|authorization|cookies?|tokens?|pass)$", re.I)
+PROSE = re.compile(r"[a-z]+|\d{1,5}|802\.1x", re.I)
 MUST_FIX = ("email", "ip", "mac", "uuid", "secret-key", "credential", "deny", "not-json")
 LOOK_AT = ("id-key", "opaque")
 PER_RULE = 20  # lines printed per file and rule before the rest are counted
@@ -112,7 +132,17 @@ def key_words(key: str) -> list[str]:
 
 
 def names_a_secret(key: str, value: str = "") -> bool:
-    return bool(SECRET_KEY.search(re.sub(r"[-_.\s]", "", key.lower())) or (PIN.search(key) and len(value.strip()) >= 4))
+    words, value = key_words(key), value.strip()
+    if words[-1:] in (["pin"], ["pincode"]) or words[-2:] == ["pin", "code"]:
+        return bool(re.fullmatch(r"\d{4,}", value))  # the pin of a chip is 4, or GPIO4
+    if words[-1:] == ["bearer"]:
+        return bool(re.search(r"\d", value)) and len(value) >= 6  # and not "lte"
+    if key.lower() in ("pwd", "oldpwd") and value.startswith("/"):
+        return False  # the folder a shell is in
+    if any(ABOUT.match(w) for w in words[1:]) or ABOUT.match("".join(words[:1])):
+        if not (len(value) >= 16 and re.search(r"\d", value) and re.search(r"[A-Za-z]", value)):
+            return False
+    return words[-1:] == ["pass"] or bool(SECRET_KEY.search("".join(words)))
 
 
 def is_a_version(words: list[str]) -> bool:
@@ -123,11 +153,19 @@ def fold(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold()
 
 
+ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|([\"'/\\nrt]))")
+
+
+def unescape(text: str) -> str:
+    """JSON in a log line, or in a string after some other text, still has its backslashes."""
+    return ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else {"n": "\n", "r": "\r", "t": "\t"}.get(m[2], m[2]), text)
+
+
 def forms(text: str) -> list[str]:
-    """The text as it stands, and as it reads once URL and HTML escapes are taken off."""
+    """The text as it stands, and as it reads once URL, HTML, and JSON escapes are taken off."""
     found = [text]
     for _ in range(2):  # an escaped URL inside an escaped URL
-        for decode in (unquote, unquote_plus, html.unescape):
+        for decode in (unquote, unquote_plus, html.unescape, unescape):
             for known in list(found):
                 plain = decode(known)
                 if plain not in found:
@@ -136,7 +174,8 @@ def forms(text: str) -> list[str]:
 
 
 def ip_is_fine(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if ip.is_loopback or ip.is_unspecified:
+    ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:7f00:1
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast or str(ip).startswith("255."):  # and netmasks
         return True
     return any(ip.version == n.version and ip in n for n in DOC_NETS)
 
@@ -147,6 +186,7 @@ def addresses(text: str, *, version: bool) -> list[ipaddress.IPv4Address | ipadd
         octets = [int(o) for o in m.group(0).split(".")]  # with leading zeros it is an address too
         if max(octets) <= 255:
             found.append(ipaddress.IPv4Address(bytes(octets)))
+    text = MAPPED.sub(" ", text)  # what follows it was read above
     for m in COLONS.finditer(text):
         # "addr:2606:4700::1111": what is not hex at either end is a label, not a part of it.
         groups = m.group(0).split(":")
@@ -169,20 +209,26 @@ def addresses(text: str, *, version: bool) -> list[ipaddress.IPv4Address | ipadd
 
 def is_value(text: str) -> bool:
     """Not empty, masked, or a word about the credential."""
-    text = text.strip().rstrip(".)]}")
-    return not MASKED.match(text) and text.lower() not in STATUS
+    text = text.strip()
+    bare = text.rstrip(".)]}")
+    return not MASKED.match(text) and not MASKED.match(bare) and bare.lower() not in STATUS
 
 
 def has_credential(text: str) -> bool:
     if JWT.search(text) or PRIVATE_KEY.search(text):
         return True
-    # "Basic information" is prose: a token has a digit in it, or is long.
+    # "Basic information" is prose: a token has a digit in it, or is long, or stands in its header.
     if any(re.search(r"\d", t) or len(t) >= 24 for t in SCHEME.findall(text)):
         return True
-    if any(is_value(v) for v in USERINFO.findall(text)):
+    if any(is_value(v) for v in [*USERINFO.findall(text), *AUTH_HEADER.findall(text)]):
         return True
-    return any(names_a_secret(name, value) and is_value(value)
-               for pattern in (NAMED, ELEMENT, NAME_VALUE) for name, value in pattern.findall(text))
+    for name, sep, value in NAMED.findall(text):
+        said = sep.endswith(": ") and WEAK.search(name) and PROSE.fullmatch(value.rstrip(".)]}"))
+        if not said and names_a_secret(name, value) and is_value(value):
+            return True
+    pairs = [m for pattern in (ELEMENT, NAME_VALUE, NAMED_ELEMENT) for m in pattern.findall(text)]
+    pairs += [(name, value) for value, name in VALUE_NAME.findall(text)]
+    return any(names_a_secret(name, value) and is_value(value) for name, value in pairs)
 
 
 def rules_in(text: str, deny: list[str], key: str = "") -> list[str]:
@@ -190,13 +236,29 @@ def rules_in(text: str, deny: list[str], key: str = "") -> list[str]:
     is the value of: under a version key four numbers with dots is no address, and a build hash no MAC."""
     words = key_words(key)
     version = is_a_version(words)
-    build = version or any(HASH_WORD.match(w) for w in words)
+    build = version or (any(HASH_WORD.match(w) for w in words) and not any(ADDRESS_WORD.match(w) for w in words))
     version = version and bool(VERSION.fullmatch(text.strip()))
     hits: dict[str, None] = {}
     for form in forms(text):
         hits.update(dict.fromkeys(_rules_in(form, deny, version, build)))
     order = [*MUST_FIX[:-2], *(f"deny #{n}" for n in range(1, len(deny) + 1))]
     return sorted(hits, key=order.index)
+
+
+def macs_in(text: str, build: bool) -> list[str]:
+    found = []
+    for m in MAC_PAIRS.finditer(text):
+        pairs, digits = m[0].count(m[1]) + 1, not re.search(r"[A-Fa-f]", m[0])
+        a_time = digits and m[1] == "-" and re.search(r"(?:19|20)\d\d-$", text[max(0, m.start() - 5):m.start()])
+        if (pairs in (6, 8) or pairs == 7 and not digits) and not a_time:
+            found.append(m[0])
+    for m in [] if build else MAC_BARE.finditer(text):
+        # Twelve digits are a number, twelve letters a word, and a build has a hash.
+        before = re.search(r"([A-Za-z]+)\W{0,3}$", text[max(0, m.start() - 20):m.start()])
+        if re.search(r"\d", m[0]) and re.search(r"[A-Fa-f]", m[0]) and not (before and HASH_WORD.match(before[1].lower())):
+            found.append(m[0])
+    plain = [re.sub(r"[-:.]", "", m).lower() for m in found]
+    return [m for m in plain if not m.startswith(DOC_MAC) and set(m) not in ({"0"}, {"f"})]
 
 
 def _rules_in(text: str, deny: list[str], version: bool, build: bool) -> list[str]:
@@ -206,13 +268,10 @@ def _rules_in(text: str, deny: list[str], version: bool, build: bool) -> list[st
     if any(set(m.group(0)) - set("0-") for m in UUID.finditer(text)):
         hits.append("uuid")
     rest = UUID.sub(" ", text)  # its last group has the shape of a hardware address
-    macs = [m.group(0) for m in MAC_PAIRS.finditer(rest) if m.group(0).count(m.group(1)) in (5, 6, 7)]
-    if not build:  # twelve digits are a number, and twelve letters a word
-        macs += [m.group(0) for m in MAC_BARE.finditer(rest) if re.search(r"\d", m.group(0)) and re.search(r"[A-Fa-f]", m.group(0))]
-    if any(not re.sub(r"[-:.]", "", m).lower().startswith(DOC_MAC) for m in macs):
+    if macs_in(rest, build):
         hits.append("mac")
-    # Hex pairs with colons also parse as an IPv6 address, or as part of one.
-    if any(not ip_is_fine(ip) for ip in addresses(MAC_PAIRS.sub(" ", rest), version=version)):
+    # A hardware address also parses as an IPv6 address, or as part of one. A shorter run (:80:80) stays.
+    if any(not ip_is_fine(ip) for ip in addresses(MAC_PAIRS.sub(lambda m: " " if m[0].count(m[1]) >= 5 else m[0], rest), version=version)):
         hits.append("ip")
     if has_credential(text):
         hits.append("credential")
@@ -247,26 +306,32 @@ class Scan:
     def add(self, where: str, rule: str, value: str) -> None:
         self.findings.append((where, rule, value))
 
-    def object(self, file: str, path: str, pairs: Pairs, secret: bool) -> None:
+    def object(self, file: str, path: str, pairs: Pairs, secret: bool, held: bool) -> None:
         # {"name": "password", "value": "..."}: the name of a value can be a value itself.
         named = any(k.lower() in ("name", "key", "id", "field", "param") and isinstance(v, str) and names_a_secret(v)
                     for k, v in pairs)
         for n, (k, v) in enumerate(pairs, 1):
             hits = rules_in(k, self.deny)
-            shown = k if self.show or not (hits or is_opaque(k)) else f"<key {n}>"
+            opaque = is_opaque(k) or bool(HEX_ID.search(k))
+            shown = one_line(k) if self.show or not (hits or opaque) else f"<key {n}>"
             where = f"{path}.{shown}" if path else shown
             for rule in hits:
                 self.add(f"{file}:{where}", rule, k)
-            self.value(file, where, k, v, shown=shown, secret=(secret or named) and k.lower() in HOLDS)
+            if opaque and not hits:
+                self.add(f"{file}:{where}", "opaque", k)
+            self.value(file, where, k, v, shown=shown, secret=(secret or named) and k.lower() in HOLDS, held=held)
 
-    def value(self, file: str, path: str, key: str, value: object, *, shown: str = "", secret: bool = False) -> None:
-        """`secret`: this is the value of something a key above, or beside, named as a credential."""
+    def value(self, file: str, path: str, key: str, value: object, *, shown: str = "", secret: bool = False,
+              held: bool = False) -> None:
+        """`secret`: this is the value of something a key above, or beside, named as a credential.
+        `held`: it is in an object of credentials."""
         if isinstance(value, Pairs):
-            self.object(file, path, value, secret or names_a_secret(key))
+            words = key_words(key)
+            self.object(file, path, value, secret or names_a_secret(key, "a value"), held or bool(words and HOLDER.match(words[-1])))
             return
         if isinstance(value, list):
             for i, v in enumerate(value):
-                self.value(file, f"{path}[{i}]", key, v, shown=shown, secret=secret)
+                self.value(file, f"{path}[{i}]", key, v, shown=shown, secret=secret, held=held)
             return
         if value is None or isinstance(value, bool):
             return
@@ -282,9 +347,9 @@ class Scan:
             except ValueError:
                 inner = None
             if isinstance(inner, list):
-                self.value(file, f"{path}<json>", key, inner, shown=shown, secret=secret)
+                self.value(file, f"{path}<json>", key, inner, shown=shown, secret=secret, held=held)
                 return
-        secret = secret or names_a_secret(key, text)
+        secret = secret or names_a_secret(key, text) or (held and isinstance(value, str) and is_value(text))
         for rule in rules_in(text, self.deny, key):
             if rule != "credential" or not secret:  # said once
                 self.add(where, rule, text)
@@ -296,7 +361,11 @@ class Scan:
             self.add(where, "opaque", text)
 
     def file(self, path: Path, label: str) -> None:
-        data = path.read_bytes()
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            self.add(label, f"unreadable: not scanned ({type(e).__name__})", "")
+            return
         if b"\0" in data:
             self.add(label, "binary: not scanned, look at it yourself", "")
             return
@@ -307,8 +376,7 @@ class Scan:
         except ValueError:
             pass
         except RecursionError:
-            self.add(label, "not-json", "")
-            return
+            self.add(label, "not-json", "")  # and read it as text
         # A log, a message per line, or a mix: what is JSON is walked, the rest is read as text.
         lines = [(n, line) for n, line in enumerate(text.splitlines(), 1) if line.strip()]
         parsed = 0
@@ -323,9 +391,9 @@ class Scan:
                 parsed += 1
                 try:
                     self.value(label, f"[line {n}]", "", doc)
+                    continue
                 except RecursionError:
                     self.add(f"{label}:{n}", "not-json", "")
-                continue
             for rule in rules_in(line, self.deny):
                 self.add(f"{label}:{n}", rule, line.strip())
             if HEX_ID.search(line):
@@ -333,6 +401,11 @@ class Scan:
         looks_like_json = path.suffix.lower() in (".json", ".jsonl", ".ndjson") or text.lstrip()[:1] == "{"
         if looks_like_json and parsed * 2 < len(lines):
             self.add(label, "not-json", "")
+
+
+def one_line(text: str) -> str:
+    """A key or a file name can hold a line break, which must not read as a line of the report."""
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def is_opaque(text: str) -> bool:
@@ -357,6 +430,8 @@ def read_deny(path: str | None) -> list[str]:
 def committed_name(file: Path, given: Path) -> str:
     """The part of the path that goes into the repository with the file, as far as it can be told:
     a path given from here is taken whole, and of one from elsewhere only what is under it."""
+    if ".." in given.parts:
+        file, given = file.resolve(), given.resolve()
     if not given.is_absolute():
         return file.as_posix()
     for base in (Path.cwd(), given):
@@ -371,7 +446,7 @@ def expand(paths: list[str]) -> list[tuple[Path, str]]:
     for given in paths:
         p = Path(given)
         if p.is_dir():
-            out += [(f, committed_name(f, p)) for f in sorted(p.rglob("*")) if f.is_file()]
+            out += [(f, committed_name(f, p)) for f in sorted(p.rglob("*")) if f.is_file() or f.is_symlink() and not f.exists()]
         elif p.is_file():
             out.append((p, committed_name(p, p)))
         else:
@@ -380,6 +455,8 @@ def expand(paths: list[str]) -> list[tuple[Path, str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")  # a key can hold half a character
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("paths", nargs="+", help="capture files, or directories of them")
     ap.add_argument("--deny", metavar="FILE", help="terms that must not appear, one per line (keep this file out of git)")
@@ -400,12 +477,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     for n, (path, name) in enumerate(files, 1):
         hits = rules_in(name, scan.deny)
-        label = path.as_posix() if args.show or not hits else f"<file {n}>"
+        # The folders above it are not committed, and still not to be printed when they are a finding.
+        opaque = bool(HEX_ID.search(name))
+        label = one_line(path.as_posix() if args.show or not (hits or opaque or rules_in(path.as_posix(), scan.deny))
+                         else f"<file {n}>" if hits or opaque else name)
+        if opaque and not hits:
+            scan.add(f"{label}: its name", "opaque", name)
         for rule in hits:
             scan.add(f"{label}: its name", rule, name)
         scan.file(path, label)
 
-    must = [f for f in scan.findings if f[1].split()[0] in MUST_FIX or f[1].startswith("binary")]
+    must = [f for f in scan.findings if f[1].split()[0] in MUST_FIX or f[1].startswith(("binary", "unreadable"))]
     look = [f for f in scan.findings if f[1] in LOOK_AT]
     id_keys = [
         (f"{file}: key {key!r} has a value in {len(places)} place(s), first at {places[0]}", "id-key", "")
