@@ -481,6 +481,35 @@ class Reading(Case):
         self.assertDenied("git checkout main && git merge claude/x && git push", self.tree)
         self.assertDenied("git checkout README.md && git commit -m x", self.clone)
 
+    def test_what_a_line_switched_holds_in_the_whole_checkout_and_nowhere_else(self) -> None:
+        (self.clone / "src").mkdir(exist_ok=True)
+        (self.tree / "src").mkdir(exist_ok=True)
+        self.assertAllowed("git checkout -b claude/y && cd src && git commit -m x", self.clone)
+        self.assertAllowed("git -C . checkout -b claude/y && git -C . commit -m x", self.clone)
+        self.assertDenied("git switch main && cd src && git commit -m x", self.tree)
+        self.assertDenied(f"git -C {self.tree} switch claude/y && git commit -m x", self.clone)
+        self.assertAllowed('git checkout "$b" && git push --force-with-lease', self.clone)
+        self.assertAllowed('trap "git switch main" EXIT; git commit -m x', self.tree)
+
+    def test_the_folder_we_are_in_by_another_name(self) -> None:
+        for command in ('cd "$(git rev-parse --show-toplevel)" && git commit -m x', 'cd "$PWD" && git commit -m x',
+                        "cd $(pwd) && git push", 'git -C "${PWD}" push', "cd `git rev-parse --show-toplevel`; git push"):
+            with self.subTest(command=command):
+                self.assertDenied(command, self.clone)
+
+    def test_listing_tags_makes_none(self) -> None:
+        branch = "claude/app-first"
+        for option in ("--merged", "--no-merged", "--no-contains", "--sort=v:refname --merged"):
+            self.assertAllowed(f"git tag {option} {branch}; git push origin {branch}", self.tree)
+
+    def test_a_base_in_a_repository_the_line_does_not_name_is_not_judged(self) -> None:
+        for command in ("for r in a b; do gh api repos/$r/pulls -f head=b -f base=other; done",
+                        'gh api "repos/$REPO/pulls/5" -X PATCH -f base=other'):
+            with self.subTest(command=command):
+                self.assertAllowed(command, self.clone.parent)
+        self.assertDenied('gh api "repos/$REPO/pulls" -f head=b -f base=main', self.tree, saying="open_pr.py")
+        self.assertAllowed('gh api -X PUT repos/o/r/contents/a "${args[@]}"', self.tree)
+
     def test_combined_letters_and_a_repository_in_a_variable(self) -> None:
         self.assertAsked("gh pr create -fB other", self.clone.parent)
         self.assertDenied("gh api -iX PUT repos/owner/repo/pulls/5/merge", self.tree, saying="merge_pr.py")

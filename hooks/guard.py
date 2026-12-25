@@ -151,19 +151,31 @@ class Folder(str):
     """Where a command runs, and what the commands before it on the same line did there."""
 
     known = True  # False: `cd "$DIR"`. The text is the last folder that was known.
-    branch: str | None = None  # a branch this line has switched to
     tags: set[str]  # the tags this line makes
+    switched: dict[str, str | None]  # a checkout -> the branch this line switched it to; None: not in the text
 
     def __new__(cls, path: str) -> Folder:
         new = super().__new__(cls, path)
-        new.tags = getattr(path, "tags", set())
+        new.tags, new.switched = getattr(path, "tags", set()), getattr(path, "switched", {})
         return new
+
+    def apart(self) -> Folder:
+        """The same folder for commands that may not run, or not now: what they change stays theirs."""
+        new = Folder(self)
+        new.known, new.tags, new.switched = self.known, set(self.tags), dict(self.switched)
+        return new
+
+    def checkout(self) -> str:
+        return next((str(p) for p in (Path(self), *Path(self).parents) if (p / ".git").exists()), str(self))
 
 
 def current_branch(cwd: str) -> str | None:
     """None too when it cannot be told which folder that is: then no rule about it applies."""
-    if isinstance(cwd, Folder) and (not cwd.known or cwd.branch):
-        return cwd.branch
+    if isinstance(cwd, Folder):
+        if not cwd.known:
+            return None
+        if cwd.switched and cwd.checkout() in cwd.switched:
+            return cwd.switched[cwd.checkout()]
     return run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd) or None
 
 
@@ -442,20 +454,23 @@ def read_commands(text: str) -> list[Command | str]:
         return [Command(line.split()) for line in lines if line and not line.startswith("#")]
 
 
+# `cd "$(git rev-parse --show-toplevel)"`: the checkout we are in, whichever folder of it.
+HERE = re.compile(r"\$PWD|\$\{PWD\}|(?:\$\(|`)\s*(?:pwd|git rev-parse --show-toplevel)\s*[)`]")
+
+
 def resolve(cwd: str, target: str) -> Folder:
+    there = Folder(cwd)  # takes over what the line has done so far
+    there.known = getattr(cwd, "known", True)
+    if HERE.fullmatch(target):
+        return there
     if "$" in target or "`" in target:  # not knowable from the text
-        there = Folder(cwd)
         there.known = False
         return there
     target = os.path.expanduser(target)
-    there = Folder(cwd)
-    if not os.path.isabs(target):
-        there = Folder(os.path.normpath(os.path.join(cwd, target)))
-        there.tags, there.known = getattr(cwd, "tags", set()), getattr(cwd, "known", True)
-    else:
-        there = Folder(os.path.normpath(target))
-        there.tags = getattr(cwd, "tags", set())
-    return there
+    new = Folder(os.path.normpath(os.path.join(cwd, target)))
+    new.tags, new.switched = there.tags, there.switched
+    new.known = there.known or os.path.isabs(target)
+    return new
 
 
 def options(args: list[str], valued: set[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -615,16 +630,17 @@ def api_rule(args: list[str], cwd: str) -> Verdict | None:
     if not found:
         return None
     slug, path = found.groups()
-    slug = None if slug and re.search(r"[{$`]", slug) else slug
+    unknown = bool(slug and re.search(r"[$`]", slug))  # a repository this line does not name
+    slug = None if slug and "{" in slug else slug
     if path == "pulls" and method == "POST":
-        return ("deny", OPEN + IN_RUN) if in_run(cwd) else base_verdict(fields.get("base"), slug, cwd)
+        return ("deny", OPEN + IN_RUN) if in_run(cwd) else None if unknown else base_verdict(fields.get("base"), slug, cwd)
     if re.fullmatch(r"pulls/[^/]+", path) and method == "PATCH":
-        return base_verdict(fields.get("base"), slug, cwd, moving=True)
+        return None if unknown else base_verdict(fields.get("base"), slug, cwd, moving=True)
     if not in_run(cwd):
         return None
-    if "--input" in opts and path != "releases" and not path.endswith("/merge"):
+    if ("--input" in opts or any(a.startswith("$") for a in args)) and path != "releases" and not path.endswith("/merge"):
         fields = {"branch": "$", "base": "$", "ref": "$", **fields}  # they are in a file, unread
-    reason = api_write(method, path, fields, slug, cwd)
+    reason = api_write(method, path, fields, None if unknown else slug, cwd)
     return ("deny", reason + IN_RUN) if reason else None
 
 
@@ -767,18 +783,19 @@ def note(sub: str, rest: list[str], cwd: Folder) -> None:
     switches to."""
     if sub == "tag":
         opts, plain = options(rest, TAG_VALUED)
-        if plain and not opts.keys() & {"-l", "--list", "-d", "--delete", "-v", "--verify", "-n", "--contains", "--points-at"}:
+        if plain and not opts.keys() & {"-l", "--list", "-d", "--delete", "-v", "--verify", "-n", "--contains", "--no-contains", "--merged",
+                                            "--no-merged", "--points-at", "--sort", "--format", "--column"}:
             cwd.tags.add(plain[0])
         return
     opts, plain = options(rest, {"-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"})
     made = first(opts, "-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan")
     if made:
-        cwd.branch = made
+        cwd.switched[cwd.checkout()] = made
     elif plain and "--" not in rest and "--detach" not in opts and len(plain) == 1:
-        if plain[0] == "-":
-            cwd.known, cwd.branch = False, None
+        if plain[0] == "-" or "$" in plain[0] or "`" in plain[0]:
+            cwd.switched[cwd.checkout()] = None
         elif sub == "switch" or run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{plain[0]}"], cwd):
-            cwd.branch = plain[0]
+            cwd.switched[cwd.checkout()] = plain[0]
 
 
 def git_rule(args: list[str], cwd: str) -> Verdict | None:
@@ -922,7 +939,7 @@ def check(command: str, cwd: str, depth: int = 0) -> Verdict | None:
             text = (" ".join(seg[1:]) if prog == "eval" else " ".join(seg[1:2]) if prog == "trap"
                     else shell_text(seg[1:], event.given()))
             if text and depth < 5:
-                verdict = check(text, where, depth + 1)
+                verdict = check(text, where.apart() if prog == "trap" else where, depth + 1)
         elif prog == "git":
             verdict = git_rule(seg[1:], where)
         elif prog == "gh":
