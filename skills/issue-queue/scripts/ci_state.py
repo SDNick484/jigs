@@ -23,8 +23,9 @@ line, then one line per check:
   PENDING  something is still queued or running, or nothing has reported yet on a repo
            that has CI (an agent that says "done" now is wrong), or GitHub listed fewer
            results than it says it has
-  REQUEUE  the only problem is a job cancelled before any step started: a runner-queue
-           problem, not a result. --rerun-queued re-runs exactly those jobs.
+  REQUEUE  the only problem is a job cancelled before any step started, or a pull request's
+           workflow run cancelled before it had a job: a runner-queue problem, not a result.
+           --rerun-queued re-runs exactly those.
   FAILED   at least one check failed or was cancelled after it started, a commit status is
            failure/error, or a workflow run ended without running its jobs: it waits for the
            owner's approval (a pull request from outside), or its file is broken. Those leave
@@ -51,6 +52,9 @@ from urllib.parse import quote
 
 OK = {"success", "skipped", "neutral"}
 EXIT = {"GREEN": 0, "FAILED": 1, "PENDING": 2, "REQUEUE": 3, "NO_CI": 4, "NO_BRANCH": 5}
+# The events whose runs test the commit. A comment or an issue runs a workflow on the default
+# branch's head too, whoever wrote it, and says nothing about that commit.
+COMMIT_EVENTS = {"push", "pull_request", "pull_request_target"}
 # How a workflow run can end without a job, and so without a check run that says so.
 RUN_FAILED = {
     "action_required": "waits for approval, nothing ran: the owner approves it on GitHub or not",
@@ -111,17 +115,44 @@ def pages(api: Gh, path: str, key: str) -> tuple[list[dict[str, Any]], bool]:
         page += 1
 
 
-def without_a_result(workflow_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The finished runs that did not pass, the latest one per workflow and event: an earlier run
-    of the same workflow on the same commit has been replaced."""
+def name_of(workflow_run: dict[str, Any]) -> str:
+    return workflow_run.get("name") or workflow_run.get("path") or "a workflow"
+
+
+def fork_of(pr: dict[str, Any]) -> str:
+    """The repository a pull request's branch is in, for `evaluate`; "" once that is deleted."""
+    return (pr["head"].get("repo") or {}).get("full_name") or ""
+
+
+def latest_runs(workflow_runs: list[dict[str, Any]], fork: str | None) -> list[dict[str, Any]]:
+    """The finished runs for this commit, the latest one per workflow and event: an earlier run of
+    the same workflow has been replaced. Anyone can push the same commit to a fork and open a pull
+    request from it, so a run that came from a repository that is neither this one nor `fork` is
+    left out: it would otherwise stand in for ours."""
     latest: dict[Any, dict[str, Any]] = {}
     for w in sorted(workflow_runs, key=lambda x: x.get("id") or 0):
-        latest[(w.get("workflow_id"), w.get("event"))] = w
-    return [w for w in latest.values() if w["status"] == "completed" and w.get("conclusion") in RUN_FAILED]
+        home, source = ((w.get(k) or {}).get("full_name") for k in ("repository", "head_repository"))
+        if fork == "" or source in (None, home, fork):
+            latest[(w.get("workflow_id"), w.get("event"), source)] = w
+    return [w for w in latest.values() if w["status"] == "completed"]
 
 
-def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[str, Any]], dict[str, int]]:
-    """(verdict, one line per check, the check runs to re-run on REQUEUE, counts)."""
+def cancelled_without_a_job(finished: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cancelled pull request runs that no check run belongs to, except where the same workflow
+    passed on this commit through another event. Not the runs of a push: there it is how a newer
+    commit replaces an older one's deploy, and running that again would put the old one back."""
+    passed = {w.get("workflow_id") for w in finished if w.get("conclusion") == "success"}
+    return [w for w in finished
+            if w.get("conclusion") == "cancelled" and w.get("event") in ("pull_request", "pull_request_target")
+            and w.get("workflow_id") not in passed
+            and not any(f"/runs/{w['id']}/" in (r.get("html_url") or "") for r in runs)]
+
+
+def evaluate(api: Gh, repo: str, sha: str,
+             fork: str | None = None) -> tuple[str, list[str], list[dict[str, Any]], dict[str, int]]:
+    """(verdict, one line per check, the check runs and workflow runs to re-run on REQUEUE, counts).
+    `fork` is `fork_of` the pull request, when the commit is one's head. `needs_approval` in the
+    counts is how many of the failed ones only wait for the owner to approve them."""
     runs, all_runs = pages(api, f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "check_runs")
     wf, all_wf = pages(api, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
     # The combined status holds the latest status per context; its top-level "state" is
@@ -152,10 +183,20 @@ def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[st
             failed.append(s)
         lines.append(f"  {s['context']} (status): {state}  {s.get('target_url') or ''}".rstrip())
     open_wf = [w for w in wf if w["status"] != "completed"]
-    for w in without_a_result(wf):
+    finished = latest_runs(wf, fork)
+    unapproved = 0
+    for w in finished:
+        if w.get("conclusion") not in RUN_FAILED:
+            continue
+        if w["conclusion"] == "action_required":
+            if w.get("event") not in COMMIT_EVENTS:
+                continue
+            unapproved += 1
         failed.append(w)
-        lines.append(f"  {w.get('name') or w.get('path') or 'a workflow'} (workflow run): "
-                     f"{RUN_FAILED[w['conclusion']]}  {w.get('html_url') or ''}".rstrip())
+        lines.append(f"  {name_of(w)} (workflow run): {RUN_FAILED[w['conclusion']]}  {w.get('html_url') or ''}".rstrip())
+    for w in cancelled_without_a_job(finished, runs):
+        requeue.append(w)
+        lines.append(f"  {name_of(w)} (workflow run): cancelled before any job  {w.get('html_url') or ''}".rstrip())
     if not complete:
         lines.append("  GitHub listed fewer results than it counts: read this commit's checks on GitHub")
 
@@ -163,11 +204,11 @@ def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[st
         verdict = "FAILED"
     elif pending or open_wf or not complete:
         verdict = "PENDING"
+    elif requeue:
+        verdict = "REQUEUE"
     elif not runs and not statuses:
         # Nothing has reported. Either CI has not started yet, or there is none.
         verdict = "PENDING" if wf or repo_has_workflows(api, repo) else "NO_CI"
-    elif requeue:
-        verdict = "REQUEUE"
     else:
         verdict = "GREEN"
     counts = {
@@ -175,21 +216,23 @@ def evaluate(api: Gh, repo: str, sha: str) -> tuple[str, list[str], list[dict[st
         "failed": len(failed),
         "pending": len(pending) + len(open_wf),
         "requeue": len(requeue),
+        "needs_approval": unapproved,
     }
     return verdict, lines, requeue, counts
 
 
-def resolve(api: Gh, repo: str, target: str) -> tuple[str, str | None]:
-    """(label, head sha). The sha is None when ref:NAME is not there."""
+def resolve(api: Gh, repo: str, target: str) -> tuple[str, str | None, str | None]:
+    """(label, head sha, fork_of the pull request). The sha is None when ref:NAME is not there."""
     if target.startswith("ref:"):
         try:
             # Quoted: in a URL, "main#x" would otherwise be read as "main".
-            return target, api(f"repos/{repo}/commits/{quote(target[4:], safe='/')}")["sha"]
+            return target, api(f"repos/{repo}/commits/{quote(target[4:], safe='/')}")["sha"], None
         except subprocess.CalledProcessError as err:
             if not ref_is_absent(err):
                 raise
-            return target, None
-    return f"PR #{target}", api(f"repos/{repo}/pulls/{target}")["head"]["sha"]
+            return target, None, None
+    pr = api(f"repos/{repo}/pulls/{target}")
+    return f"PR #{target}", pr["head"]["sha"], fork_of(pr)
 
 
 def read_all(api: Gh, repo: str, targets: list[str]) -> list[tuple[str, list[str]]]:
@@ -197,11 +240,11 @@ def read_all(api: Gh, repo: str, targets: list[str]) -> list[tuple[str, list[str
     on each call: a push while waiting moves it, and the old commit's result is not the PR's."""
     out = []
     for target in targets:
-        label, sha = resolve(api, repo, target)
+        label, sha, fork = resolve(api, repo, target)
         if sha is None:
             out.append(("NO_BRANCH", [f"NO_BRANCH  {label}: the repository is empty or has no such branch or commit"]))
             continue
-        verdict, lines, _, n = evaluate(api, repo, sha)
+        verdict, lines, _, n = evaluate(api, repo, sha, fork)
         head = (f"{verdict}  {label} head {sha[:7]}  checks={n['checks']} failed={n['failed']} "
                 f"pending={n['pending']} requeue={n['requeue']}")
         out.append((verdict, [head] + (lines if verdict not in ("GREEN", "PENDING") else [])))
@@ -252,12 +295,12 @@ def main(argv: list[str] | None = None, api: Gh = gh,
         except ValueError:
             print(__doc__, file=sys.stderr)
             return 64
-    label, sha = resolve(api, repo, target)
+    label, sha, fork = resolve(api, repo, target)
     if sha is None:
         print(f"NO_BRANCH  {target}: the repository is empty or has no such branch or commit")
         return EXIT["NO_BRANCH"]
 
-    verdict, lines, requeue, n = evaluate(api, repo, sha)
+    verdict, lines, requeue, n = evaluate(api, repo, sha, fork)
     print(f"{verdict}  {label} head {sha[:7]}  checks={n['checks']} failed={n['failed']} "
           f"pending={n['pending']} requeue={n['requeue']}")
     if lines:
@@ -267,8 +310,9 @@ def main(argv: list[str] | None = None, api: Gh = gh,
 
     if verdict == "REQUEUE" and "--rerun-queued" in argv:
         for r in requeue:
+            kind = "runs" if "workflow_id" in r else "jobs"
             try:
-                api("-X", "POST", f"repos/{repo}/actions/jobs/{r['id']}/rerun")
+                api("-X", "POST", f"repos/{repo}/actions/{kind}/{r['id']}/rerun")
                 print(f"  re-ran {r['name']}")
             except subprocess.CalledProcessError:
                 print(f"  could not re-run {r['name']}")

@@ -35,7 +35,7 @@ class FakeApi:
             return {}
         path = args[0]
         if path.endswith("/pulls/7"):
-            return {"head": {"sha": SHA}}
+            return {"head": {"sha": SHA, "repo": {"full_name": REPO}}}
         if "/commits/main" in path and "check-runs" not in path and "/status" not in path:
             return {"sha": SHA}
         if "/check-runs" in path:
@@ -179,8 +179,10 @@ class NoBranch(unittest.TestCase):
             ci_state.main([REPO, "7"], api=self.api_failing_with("gh: Not Found (HTTP 404)"))
 
 
-def workflow(conclusion: str, id_: int = 1, workflow_id: int = 1, event: str = "pull_request") -> dict:
+def workflow(conclusion: str, id_: int = 1, workflow_id: int = 1, event: str = "pull_request",
+             source: str = REPO) -> dict:
     return {"id": id_, "workflow_id": workflow_id, "event": event, "name": "Tests", "status": "completed",
+            "repository": {"full_name": REPO}, "head_repository": {"full_name": source},
             "conclusion": conclusion, "html_url": "https://ci.example.com/run"}
 
 
@@ -197,13 +199,38 @@ class RunsWithoutJobs(unittest.TestCase):
             self.assertEqual(verdict(FakeApi(runs=[run("cla")], wf=[workflow(conclusion)]))[0], 1, conclusion)
 
     def test_a_run_that_passed_was_skipped_or_was_replaced_changes_nothing(self):
-        for wf in ([workflow("success")], [workflow("skipped")], [workflow("cancelled")],
+        for wf in ([workflow("success")], [workflow("skipped")],
+                   [workflow("cancelled", event="schedule")],
+                   [workflow("cancelled", event="push")],  # a deploy a newer commit replaced
+                   [workflow("cancelled"), workflow("success", id_=2, event="push")],
                    [workflow("success", id_=2), workflow("startup_failure", id_=1)]):
             self.assertEqual(verdict(FakeApi(runs=[run("test")], wf=wf))[0], 0)
 
     def test_another_event_or_workflow_does_not_replace_it(self):
         for other in (workflow("success", id_=2, event="pull_request_target"), workflow("success", id_=2, workflow_id=2)):
             self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("action_required"), other]))[0], 1)
+
+    def test_a_strangers_comment_does_not_fail_the_default_branch(self):
+        for event in ("issue_comment", "issues"):
+            api = FakeApi(runs=[run("t")], wf=[workflow("action_required", event=event)])
+            self.assertEqual(verdict(api)[0], 0)
+
+    def test_a_pull_request_of_the_same_commit_from_elsewhere_does_not_replace_ours(self):
+        theirs = workflow("action_required", id_=2, source="stranger/repo")
+        self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("success"), theirs]))[0], 0)
+        self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("startup_failure"), {**theirs, "conclusion": "success"}]))[0], 1)
+        for fork in ("stranger/repo", ""):  # it is theirs, or the fork is gone
+            got = ci_state.evaluate(FakeApi(runs=[run("t")], wf=[theirs]), REPO, SHA, fork)
+            self.assertEqual((got[0], got[3]["needs_approval"]), ("FAILED", 1))
+
+    def test_a_run_cancelled_before_it_had_a_job_is_requeue_and_is_rerun(self):
+        api = FakeApi(runs=[run("lint")], wf=[workflow("cancelled", id_=9)])
+        code, out = verdict(api, "--rerun-queued")
+        self.assertEqual(code, 3)
+        self.assertIn("Tests (workflow run): cancelled before any job", out)
+        self.assertEqual(api.posts, [f"repos/{REPO}/actions/runs/9/rerun"])
+        with_a_job = {**run("t"), "html_url": "https://ci.example.com/actions/runs/9/job/3"}
+        self.assertEqual(verdict(FakeApi(runs=[with_a_job], wf=[workflow("cancelled", id_=9)]))[0], 0)
 
     def test_a_job_cancelled_in_the_queue_is_still_requeue(self):
         api = FakeApi(runs=[run("t", conclusion="cancelled", id_=9)], jobs={9: {"steps": []}}, wf=[workflow("cancelled")])

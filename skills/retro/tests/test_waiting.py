@@ -179,11 +179,26 @@ class WhoseText(unittest.TestCase):
         api = Edited({1: author("NONE", "stranger", title="evil"), 2: author("CONTRIBUTOR", "stranger", title="evil"),
                       3: author(None, "stranger", title="evil")})
         code, out = run("example/app", api=api)
-        self.assertTrue(out.startswith("WAITING  3 green pull request(s)"), out)
+        self.assertTrue(out.startswith("WAITING  3 pull request(s)"), out)
         self.assertIn("PR     example/app#1  11d  desk  (title not shown: its author, stranger,", out)
         self.assertIn("example/app#2  7d  FAILED  (title not shown", out)
         self.assertIn("example/app#3  4d  draft  (title not shown", out)
         self.assertNotIn("evil", out)
+
+    def test_a_pull_request_that_waits_for_approval_waits_on_the_owner(self):
+        held = {"id": 1, "workflow_id": 1, "event": "pull_request", "name": "Tests", "status": "completed",
+                "conclusion": "action_required"}
+
+        class Held(Recorded):
+            def __call__(self, *args: str):
+                got = super().__call__(*args)
+                return {"workflow_runs": [held]} if "/actions/runs?" in args[-1] else got
+
+        out = run("example/app", api=Held())[1]
+        self.assertIn("PR     example/app#1  ", out)
+        self.assertIn("!! not green: its CI waits for your approval to run", out)
+        # One that also failed a check is still its author's to move.
+        self.assertIn("NOT COUNTED  example/app#2  7d  FAILED", out)
 
     def test_a_member_needs_push_access_and_is_asked_about_once(self):
         change = {10: author("MEMBER", "reader"), 12: author("COLLABORATOR", "writer"),
@@ -252,7 +267,7 @@ class Output(unittest.TestCase):
         code, out = run("example/app")
         self.assertEqual(code, 0)
         first = out.splitlines()[0]
-        self.assertTrue(first.startswith("WAITING  3 green pull request(s), 3 issue gate(s)"), first)
+        self.assertTrue(first.startswith("WAITING  3 pull request(s), 3 issue gate(s)"), first)
         self.assertIn("ISSUE  example/app#10  14d  away", out)
         self.assertIn("NOT COUNTED  example/app#2  7d  FAILED", out)
         self.assertIn("NOT COUNTED  example/app#3  4d  draft", out)
