@@ -318,7 +318,7 @@ class Usage(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("GOLIVE_UNSET", None)
             err = self.check("https://app.example.com/healthz", "--header", "X-Token=GOLIVE_UNSET")
-        self.assertIn("GOLIVE_UNSET", err)
+        self.assertIn("X-Token is not set", err)
 
     def test_a_header_value_with_a_line_break_is_refused_and_not_printed(self) -> None:
         for value in (SECRET + "\n", SECRET + "\r\nX-Other: 1", SECRET + "\u2019"):
@@ -331,8 +331,10 @@ class Usage(unittest.TestCase):
         self.assertIn("--loopback-answer", err)
 
     def test_a_header_value_is_never_taken_from_the_command_line(self) -> None:
-        err = self.check("https://app.example.com/healthz", "--header", f"X-Token={SECRET}!")
-        self.assertNotIn(SECRET, err)
+        plain = "madeupvalue"
+        for spec, value in ((f"X-Token={SECRET}!", SECRET), (f"X-Token={plain}", plain), (f"X-Token: {plain}", plain),
+                            (f"Authorization: Basic {plain}==", plain)):
+            self.assertNotIn(value, self.check("https://app.example.com/healthz", "--header", spec))
 
 
 PREFIXED = "/svc-1/healthz"

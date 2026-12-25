@@ -33,6 +33,8 @@ curl -sS -X POST "$URL" "${H[@]}" "${S[@]}" -H 'MCP-Protocol-Version: 2025-06-18
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
+The first answer is printed with its headers. A `Location` or a `Set-Cookie` line can hold a login token: don't paste those two into a chat or an issue.
+
 What the first answer means:
 
 | Answer | Meaning |

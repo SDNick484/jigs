@@ -55,7 +55,7 @@ COMMIT_KEYS = ("commit", "git_commit", "commit_sha", "git_sha", "gitsha", "sha",
 HEX = re.compile(r"[0-9a-f]{7,40}")
 DESCRIBE = re.compile(r".*-g([0-9a-f]{7,40})(?:-dirty)?")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-HOST = re.compile(r"[A-Za-z0-9.:-]{1,253}")
+HOST = re.compile(r"[A-Za-z0-9._:-]{1,253}")
 
 # What an HTTP status from a health URL usually means, for the UNREACHABLE line.
 STATUS_HINT = {

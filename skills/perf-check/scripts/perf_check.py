@@ -179,7 +179,15 @@ HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"}
 
 
 def is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # an integer of a thousand digits
+        return False
+
+
+def element_name(what: Any) -> str:
+    """div#id.class > p, with no spaces but around the >: an id can hold a whole sentence."""
+    return brief(" > ".join(re.sub(r"[^\w.#:/\[\]-]", "?", part) for part in str(what).split(" > ")), 100)
 
 
 def read_shifts(found: Any) -> list[dict[str, Any]]:
@@ -189,15 +197,15 @@ def read_shifts(found: Any) -> list[dict[str, Any]]:
     out = []
     for s in found if isinstance(found, list) else []:
         if isinstance(s, dict) and is_number(s.get("value")) and is_number(s.get("at_ms")) and isinstance(s.get("elements"), list):
-            named = [{**e, "what": brief(re.sub(r"[^\w.#>:/\[\] -]", "?", str(e.get("what"))), 100)} for e in s["elements"]
+            named = [{"what": element_name(e.get("what")), "from": e["from"], "to": e["to"]} for e in s["elements"]
                      if isinstance(e, dict) and is_box(e.get("from")) and is_box(e.get("to"))]
-            out.append({**s, "elements": named})
+            out.append({"at_ms": s["at_ms"], "value": s["value"], "recent_input": s.get("recent_input") is True, "elements": named})
     return out
 
 
 def read_blocked(found: Any) -> list[dict[str, Any]]:
     """The writes that were stopped, from any frame, a third party's included: a method and a URL, and no other text."""
-    return [{"method": b["method"] if b.get("method") in HTTP_METHODS else "a write to", "url": str(b.get("url")),
+    return [{"method": b["method"] if isinstance(b.get("method"), str) and b["method"] in HTTP_METHODS else "a write to", "url": str(b.get("url")),
              "answer": bool(b.get("answer"))} for b in (found if isinstance(found, list) else []) if isinstance(b, dict)]
 
 
@@ -559,12 +567,12 @@ class Traffic:
 
 
 def short(url: str, page_url: str) -> str:
-    """A path for the app's own files; //host/path for another origin's."""
+    """A path for the app's own files; //host/path for another origin's. Escaped, so that it cannot read as prose."""
     a, b = deploy_state.split_url(url), urllib.parse.urlsplit(page_url)
-    if a is None:
+    if a is None or a.scheme not in ("http", "https"):
         return "a URL that does not parse"
-    path = (a.path or "/") + (f"?{a.query}" if a.query else "")
-    return path if a.netloc == b.netloc else f"//{a.netloc}{path}"
+    path = urllib.parse.quote((a.path or "/") + (f"?{a.query}" if a.query else ""), safe="/%:@~+,;=?&!$'()*[]|")
+    return path if a.netloc == b.netloc else f"//{urllib.parse.quote(a.netloc, safe=':@[]%')}{path}"
 
 
 def is_poll(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
@@ -580,8 +588,8 @@ def count(n: int, thing: str) -> str:
 
 
 def listed(items: list[str], most: int = 3) -> str:
-    items = list(dict.fromkeys(brief(i) for i in items))
-    return ", ".join(items[:most]) + (f", and {len(items) - most} more" if len(items) > most else "")
+    items = list(dict.fromkeys(items))
+    return ", ".join(brief(i) for i in items[:most]) + (f", and {len(items) - most} more" if len(items) > most else "")
 
 
 def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Namespace) -> dict[str, Any]:
@@ -656,7 +664,7 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
                          f"the wait ended after {opts.settle_cap:g} s" + (", and the request count depends on it" if polls else ""))
         elif capped:
             doubts.append(f"still making requests after {opts.settle_cap:g} s: the real numbers are higher")
-        bad = [f"{short(r['url'], url)} {r['error'] or 'HTTP ' + str(r['status'])}" for r in rows
+        bad = [f"{brief(short(r['url'], url), 90)} {r['error'] or 'HTTP ' + str(r['status'])}" for r in rows
                if r["error"] or (r["status"] or 0) >= 400]
         if bad:
             doubts.append(f"{len(bad)} of its requests failed ({listed(bad)}): the page may be incomplete")
@@ -675,7 +683,7 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
                          "cache": cache_of(r["headers"])} for r in rows if not r["hop"]]
         try:
             out["images"] = image_list(page.evaluate(IMAGES), out["files"], url, 2 if net else 1)
-        except (Error, ValueError, TypeError, KeyError):  # what the page gives here can have any shape
+        except (Error, ValueError, TypeError, LookupError, AttributeError, ArithmeticError):  # what the page gives here can have any shape
             out["images"] = None
         return out
     except Error as e:  # the page or the browser went away under us
@@ -762,7 +770,7 @@ def say_cache(row: dict[str, Any]) -> None:
         return f"{count(len(hits), 'file')}: {value}" + (f" ({from_cdn} from a cache in front of the app)" if from_cdn else "")
     page = files[0]["cache"].get("cache-control", "none sent")
     hit = cache_hit(files[0]["cache"])
-    say(f"      cache-control: the page: {page}" + (f" ({hit})" if hit else "")
+    say(f"      cache-control: the page: {brief(page)}" + (f" ({hit})" if hit else "")
         + "".join(f"; {one(v, h)}" for v, h in sorted(groups.items(), key=lambda g: -len(g[1]))[:4]))
 
 

@@ -113,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as err:
         print(f"ERROR {err}", file=sys.stderr)
         return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")  # a file name can hold what this terminal cannot show
     print(f"{'FAIL' if fails else 'OK'} #{args.issue}: {len(changed)} file(s) changed since {args.base}")
     for label, lines in (("fail", fails), ("read", reads), ("changed", changed)):
         for line in lines:  # a file name can hold a line break, which must not read as a line of this report

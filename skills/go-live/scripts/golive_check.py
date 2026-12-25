@@ -360,9 +360,9 @@ def credentials(specs: list[str], url: str) -> tuple[dict[str, str], str]:
     for spec in specs:
         name, sep, var = spec.partition("=")
         if not sep or not HEADER_NAME.fullmatch(name) or not ENV_NAME.fullmatch(var):
-            return {}, f"--header takes NAME=ENV_VAR, not {spec.partition('=')[0]}=..."
+            return {}, "--header takes NAME=ENV_VAR, the name of an environment variable and not a value"  # not echoed
         if not os.environ.get(var):
-            return {}, f"environment variable {var} (for header {name}) is not set"
+            return {}, f"the environment variable named for header {name} is not set"  # its name may be the secret itself
         if not re.fullmatch(r"[\t\x20-\x7e\xa0-\xff]+", os.environ[var]):
             return {}, (f"environment variable {var} (for header {name}) holds a line break or another character "
                         "that a header cannot carry")
