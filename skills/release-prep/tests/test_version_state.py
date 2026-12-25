@@ -355,12 +355,12 @@ class Origin(Base):
         released(self.repo)
         self.assertTrue(any("no origin/main" in n for n in state(self.repo)["notes"]))
 
-    def cloned(self, branch: str) -> Path:
+    def cloned(self, branch: str, commits: int = 27) -> Path:
         """A clone whose default branch has this name, with a tracked link `x` to a file outside it."""
         released(self.repo)
         (self.repo / "x").symlink_to(self.root / "outside.txt")
         (self.root / "outside.txt").write_text("keep me")
-        for n in range(27):
+        for n in range(commits):
             commit(self.repo, {"n.txt": str(n)}, f"Change {n}")
         git(self.repo, "update-ref", f"refs/heads/{branch}", "HEAD")
         git(self.repo, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
@@ -370,9 +370,9 @@ class Origin(Base):
 
     def test_a_default_branch_with_a_slash_is_read_by_its_whole_name(self):
         asked = []
-        r = state(self.cloned("release/next"), ci=lambda slug, b: (asked.append(b), green(slug, b))[1])
+        r = state(self.cloned("release/next", 2), ci=lambda slug, b: (asked.append(b), green(slug, b))[1])
         self.assertEqual((r["branch"], r["ref"], asked), ("release/next", "origin/release/next", ["release/next"]))
-        self.assertEqual((r["tag"], len(r["commits"]), r["state"]), ("v1.2.0", 27, "READY"))
+        self.assertEqual((r["tag"], len(r["commits"]), r["state"]), ("v1.2.0", 2, "READY"))
 
     def test_a_default_branch_named_like_a_git_option_writes_no_file(self):
         clone = self.cloned("a/--output=x")
@@ -392,7 +392,23 @@ class Origin(Base):
 
     def test_a_branch_name_with_shell_syntax_is_quoted_in_the_printed_command(self):
         text = version_state.render(state(self.cloned("a;touch${IFS}y")))
-        self.assertIn("(git log v1.2.0..'origin/a;touch${IFS}y')", text)
+        self.assertIn("(git log 'v1.2.0..origin/a;touch${IFS}y')", text)
+
+    def test_a_tag_name_with_shell_syntax_is_quoted_in_the_printed_command(self):
+        clone = self.cloned("main")
+        git(clone, "tag", "v1.3.0;touch${IFS}y", "v1.2.0")
+        self.assertIn("(git log 'v1.3.0;touch${IFS}y..origin/main')", version_state.render(state(clone)))
+
+    def test_a_tag_with_the_short_name_of_the_ref_makes_it_shown_whole(self):
+        clone = self.cloned("main", 2)
+        git(clone, "tag", "origin/main", "v1.2.0")
+        r = state(clone)
+        self.assertEqual((r["ref"], len(r["commits"])), ("refs/remotes/origin/main", 2))
+
+    def test_an_origin_head_that_points_at_another_remote_is_no_answer(self):
+        clone = self.cloned("main", 2)
+        git(clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/upstream/main")
+        self.assertEqual(state(clone)["ref"], "origin/main")
 
     def test_a_tracked_file_named_like_the_ref_hides_no_commits(self):
         released(self.repo)
