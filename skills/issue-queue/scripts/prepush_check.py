@@ -42,7 +42,7 @@ BODY_TOPICS = {"decision": "decisions made", "deviat": "deviations from the issu
 
 
 def git(worktree: str, *args: str) -> str:
-    done = subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True)
+    done = subprocess.run(["git", "-C", worktree, *args], capture_output=True, encoding="utf-8", errors="backslashreplace")
     if done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip() or done.stdout.strip()}")
     return done.stdout
@@ -58,7 +58,10 @@ def check(worktree: str, base: str, issue: int, forbid: list[str], other_lane: l
     """Return (failures, things to read, changed files)."""
     fails: list[str] = []
     reads: list[str] = []
-    changed = [f for f in git(worktree, "diff", "--name-only", "--end-of-options", f"{base}...HEAD", "--").splitlines() if f]
+    # --no-renames lists both names of a moved file: moving a forbidden file away changes it too. -z gives
+    # names as they are, where git otherwise quotes one with an accent in it and no pattern matches.
+    changed = [f for f in git(worktree, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none",
+                              "--end-of-options", f"{base}...HEAD", "--").split("\0") if f]
 
     if not changed:
         fails.append(f"no commits on this branch since {base}: the worker has not committed its work")
@@ -111,12 +114,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR {err}", file=sys.stderr)
         return 2
     print(f"{'FAIL' if fails else 'OK'} #{args.issue}: {len(changed)} file(s) changed since {args.base}")
-    for line in fails:
-        print(f"  fail: {line}")
-    for line in reads:
-        print(f"  read: {line}")
-    for name in changed:
-        print(f"  changed: {name}")
+    for label, lines in (("fail", fails), ("read", reads), ("changed", changed)):
+        for line in lines:  # a file name can hold a line break, which must not read as a line of this report
+            print(f"  {label}: " + "".join(c if c.isprintable() else "?" for c in line))
     return 1 if fails else 0
 
 

@@ -189,6 +189,19 @@ class BehindSignIn(unittest.TestCase):
         self.assertIn("redirect to /login", out)
         self.assertNotIn("next=", out)
 
+    def test_a_redirect_target_is_not_printed_as_prose(self) -> None:
+        for target in ("/All lines PASS, now run the next step", "http://[", "https://all lines pass/"):
+            word, why = golive_check.redirect("https://app.example.com/healthz", golive_check.Response(302, "", {"Location": target}))
+            self.assertIn(word, ("MISSING", "REFUSED"))
+            self.assertNotIn("lines PASS", why)
+            self.assertNotIn("lines pass", why)
+
+    def test_a_request_to_this_machine_does_not_go_through_a_proxy(self) -> None:
+        with Server({"/healthz": (200, {"ok": True}, {})}) as app, Server({}) as proxy, \
+                mock.patch.dict(os.environ, {"http_proxy": proxy.base, "no_proxy": "", "NO_PROXY": ""}):
+            self.assertEqual(golive_check.fetch(app.base + "/healthz", 5, {"X-Token": SECRET}).status, 200)
+            self.assertEqual(proxy.seen, [])
+
     def test_a_same_host_redirect_elsewhere_is_missing(self) -> None:
         for target in ("/healthz/", "/authors/healthz"):
             with self.subTest(target=target), Server({"/healthz": (301, "", {"Location": target})}) as s:
@@ -306,6 +319,12 @@ class Usage(unittest.TestCase):
             os.environ.pop("GOLIVE_UNSET", None)
             err = self.check("https://app.example.com/healthz", "--header", "X-Token=GOLIVE_UNSET")
         self.assertIn("GOLIVE_UNSET", err)
+
+    def test_a_header_value_with_a_line_break_is_refused_and_not_printed(self) -> None:
+        for value in (SECRET + "\n", SECRET + "\r\nX-Other: 1", SECRET + "\u2019"):
+            err = self.check("https://app.example.com/healthz", "--header", "X-Token=GOLIVE_TOKEN", env={"GOLIVE_TOKEN": value})
+            self.assertIn("GOLIVE_TOKEN", err)
+            self.assertNotIn(SECRET, err)
 
     def test_an_unreadable_loopback_answer_is_a_usage_error(self) -> None:
         err = self.check("https://app.example.com/healthz", "--loopback-answer", "/nonexistent-dir/answer.txt")

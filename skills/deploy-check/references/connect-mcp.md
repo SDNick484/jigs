@@ -22,9 +22,10 @@ Two mistakes that look like a broken deploy:
 URL=https://mcp.example.com/<server>/mcp
 H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
 
-curl -sS -D /tmp/mcp-headers -X POST "$URL" "${H[@]}" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
-SID=$(grep -i '^mcp-session-id:' /tmp/mcp-headers | cut -d' ' -f2 | tr -d '\r')
+ANSWER=$(curl -sS -D - -X POST "$URL" "${H[@]}" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}')
+printf '%s\n' "$ANSWER"                                    # empty: curl said why above; stop here
+SID=$(printf '%s\n' "$ANSWER" | grep -i -m1 '^mcp-session-id:' | cut -d' ' -f2 | tr -d '\r')
 S=(); [ -n "$SID" ] && S=(-H "Mcp-Session-Id: $SID")     # a stateless server sends no session id
 
 curl -sS -X POST "$URL" "${H[@]}" "${S[@]}" -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
@@ -48,7 +49,7 @@ What the first answer means:
 
 These were current when this was written; each client's own documentation wins when they differ.
 
-- **Claude Code**: `claude mcp add --transport http <server> https://mcp.example.com/<server>/mcp`, with `--scope user` to have it in every project. `--transport sse` for the older transport. `--header 'Name: value'` adds a header to every request, and stores it in the client's config file in plain text.
+- **Claude Code**: `claude mcp add --transport http <server> https://mcp.example.com/<server>/mcp`, with `--scope user` to have it in every project. `--transport sse` for the older transport. A header for every request goes in the config file, by hand, and never on the command line (see "Behind an access login").
 - **Claude (web and desktop apps)**: Settings, Connectors, "Add custom connector": a name and the URL. A server doing OAuth sends you through its sign-in when you connect.
 - **Codex**: in `~/.codex/config.toml`, a `[mcp_servers.<server>]` table with `url = "https://mcp.example.com/<server>/mcp"`.
 - **Antigravity**: its MCP config (`mcp_config.json`, opened from the MCP servers panel), an entry under `mcpServers` with `"serverUrl": "https://mcp.example.com/<server>/mcp"`.
@@ -58,7 +59,7 @@ These were current when this was written; each client's own documentation wins w
 An access layer that logs people in with a browser (an email one-time code, a single sign-on page) protects a web app well and an MCP endpoint badly: the client makes its own HTTP requests and never sees the login page, so it gets the 302 above. The ways through, all decided by the owner and none made by this skill:
 
 - the server does its own OAuth, and the access layer lets the MCP path through to it;
-- the access layer issues a non-interactive credential (a service token sent as request headers), and the client sends those headers (`--header` in Claude Code). It is a secret: it goes in the client's local config, never in a repo;
+- the access layer issues a non-interactive credential (a service token sent as request headers), and the client sends those headers. It is a secret, so the owner enters it, in an editor, in the client's local config: never in a repo, never in a command (other users can read a running command's arguments, and the shell keeps it in its history), and never in the chat with an agent. Claude Code reads environment variables in a `headers` value of its MCP config, such as `"X-Service-Token": "${MCP_TOKEN}"`, so the file need not hold the secret itself;
 - the client runs on a network the access layer treats as trusted.
 
 Say which of these the repo's rules describe, if any, and stop there: changing an access policy is outside this skill.
