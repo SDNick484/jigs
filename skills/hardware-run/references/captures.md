@@ -10,7 +10,9 @@ A capture is what a real device returned, saved so the tests can replay it: a co
    ```sh
    python3 scripts/scan_capture.py SCRATCH_DIR --deny FILE
    ```
-   `--deny FILE` is a list the person writes, one term per line: their own name, household and room names, network names, hostnames, the vendor account's display name. No pattern can know these. Keep the file out of the repo.
+   `--deny FILE` is a list the person writes, one term per line: their own name, household and room names, network names, hostnames, the vendor account's display name. No pattern can know these. Keep the file out of the repo. The last line of the output says how many terms were read: check it.
+
+   The names of the files are checked with their contents. A key or a file name that is a finding itself is shown as `<key 3>` or `<file 2>`, counted from the start of its object or of the list of files. `credential` is a password or token inside a longer text, such as a URL or a header; `not-json` is a JSON file that is cut short or broken, which was read as plain text and so less well: take it again.
 4. **Deal with every finding** (below).
 5. **Copy it into the fixtures directory, run the replay test, and look at the diff once yourself** for anything a person would recognise.
 6. **Scan the fixtures directory once more** before committing, so what is checked is what is staged.
