@@ -16,6 +16,9 @@ request to the owner, unless all of these hold, checked in this order:
   - GitHub does not report a conflict with the default branch
   - ci_state.py says GREEN for its head commit. Not PENDING, not REQUEUE, and not NO_CI: with
     no CI there is nothing but an agent's word, and the owner merges on that, not the run
+  - GitHub says the default branch's rules are met (a required review, a required check, a
+    branch that has to be up to date). This is asked, and not left for GitHub to refuse: the
+    owner's token can often bypass those rules, and then GitHub merges without a word
 
 Then it merges with a merge commit, naming the head commit it read CI for, so GitHub refuses if
 the branch moved in between. A merge commit and never a squash: a squash rewrites what the
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -39,10 +43,21 @@ import landed  # noqa: E402
 
 Gh = Callable[..., Any]
 
+# The mergeable_state values that say the base branch's rules are met. "unstable" is a check that is
+# not required and did not pass: ci_state judges that one. Any other value is not a yes.
+RULES_MET = {"clean", "has_hooks", "unstable"}
+STATE_READS, STATE_WAIT = 10, 3  # how often to ask again while it is "unknown", and the seconds between
 
-def refusal(api: Gh, repo: str, number: str, head: str) -> tuple[str | None, str]:
+
+def refusal(api: Gh, repo: str, number: str, head: str, sleep: Callable[[float], None]) -> tuple[str | None, str]:
     """(why not, head sha). The reason is None when the pull request may be merged."""
     pr = api(f"repos/{repo}/pulls/{number}")
+    # GitHub works mergeable_state out in the background, again after every push and every merge.
+    for _ in range(STATE_READS):
+        if pr["state"] != "open" or pr.get("mergeable_state") != "unknown":
+            break
+        sleep(STATE_WAIT)
+        pr = api(f"repos/{repo}/pulls/{number}")
     sha = pr["head"]["sha"]
     default = api(f"repos/{repo}")["default_branch"]
     if pr.get("merged"):
@@ -65,10 +80,13 @@ def refusal(api: Gh, repo: str, number: str, head: str) -> tuple[str | None, str
     verdict = ci_state.evaluate(api, repo, sha)[0]
     if verdict != "GREEN":
         return f"CI is {verdict} on {sha[:7]}", sha
+    state = pr.get("mergeable_state")
+    if state not in RULES_MET:
+        return f"GitHub does not say the rules of {default} are met (mergeable_state is {state})", sha
     return None, sha
 
 
-def main(argv: list[str], api: Gh = ci_state.gh) -> int:
+def main(argv: list[str], api: Gh = ci_state.gh, sleep: Callable[[float], None] = time.sleep) -> int:
     args = [a for a in argv if not a.startswith("--")]
     if "--head" not in argv or len(args) != 3 or "/" not in args[0] or not args[1].isdigit():
         print(__doc__)
@@ -78,7 +96,7 @@ def main(argv: list[str], api: Gh = ci_state.gh) -> int:
         print(__doc__)
         return 64
 
-    why, sha = refusal(api, repo, number, head)
+    why, sha = refusal(api, repo, number, head, sleep)
     if why:
         print(f"REFUSED      #{number}  {why}. The owner merges this one.")
         return 1
