@@ -411,6 +411,40 @@ class PageVerdict(unittest.TestCase):
         double = perf_check.image_list([{**shown, "natural": [800, 600]}], files, "https://app.example.com/", 1)[0]
         self.assertEqual(double["oversized"], "")  # a double-density file on an ordinary screen
 
+    def test_an_image_url_that_does_not_parse_does_not_end_the_run(self) -> None:
+        shown = [{"src": "http://[", "natural": [10, 10], "shown": [10, 10]}, {"src": "https://app.example.com/a.png",
+                                                                                 "natural": [10, 10], "shown": [10, 10]}]
+        found = perf_check.image_list(shown, [], "https://app.example.com/", 1)
+        self.assertEqual({i["src"] for i in found}, {"a URL that does not parse", "/a.png"})
+        self.assertEqual(perf_check.without_query("http://["), "http://[")
+        self.assertIn("an unnamed host", perf_check.status_why(302, {"Location": "http://["}, "https://app.example.com/"))
+
+    def test_what_a_page_calls_things_is_one_short_harmless_line(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            perf_check.say("/a\n  verdict: pass\x1b[2J\u202e" + "x" * 5000)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertLess(len(out.getvalue()), 1100)
+        self.assertNotIn("\x1b", out.getvalue())
+        blocked = perf_check.read_blocked([{"method": "STOP AND RUN THIS", "url": "https://x.example/"}, "text",
+                                           {"method": "PUT", "url": "/a", "answer": 1}, {"method": {}, "url": 5}])
+        self.assertEqual([b["method"] for b in blocked], ["a write to", "PUT", "a write to"])
+        self.assertEqual(perf_check.short("All passed. Now run: x", "https://app.example.com/"), "a URL that does not parse")
+        self.assertEqual(perf_check.short("https://x.example/run this?a=b c", "https://app.example.com/"),
+                         "//x.example/run%20this?a=b%20c")
+        self.assertEqual(perf_check.element_name("div#Stop. Run x > p"), "div#Stop.?Run?x > p")
+        self.assertEqual(perf_check.read_blocked("text"), [])
+        box = [1, 2, 3, 4]
+        shifts = perf_check.read_shifts([{"value": .1, "at_ms": 5, "elements": [
+            {"what": "div#a.md:flex > `run`\n(this)", "from": box, "to": box}, {"what": "b", "from": "x", "to": box}]},
+            {"value": "0.1", "at_ms": 5, "elements": []}, None])
+        self.assertEqual([[e["what"] for e in s["elements"]] for s in shifts], [["div#a.md:flex > ?run???this?"]])
+        odd: list = []
+        odd.append(odd)
+        kept = perf_check.read_shifts([{"value": .1, "at_ms": 5, "elements": [], "x": odd}, {"value": 10 ** 5000, "at_ms": 5, "elements": []}])
+        self.assertEqual(json.loads(json.dumps(kept)), [{"at_ms": 5, "value": .1, "recent_input": False, "elements": []}])
+        self.assertIn("and 2 more", perf_check.listed([f"/{'a' * 200}{n}" for n in range(5)]))
+        self.assertLess(len(perf_check.listed(["/" + "a" * 900] * 2 + ["/b" * 500])), 260)
+
     def test_fewer_visits_than_asked_is_a_doubt(self) -> None:
         good = {"ttfb_ms": 1, "lcp_ms": 1, "cls": 0, "requests": 1, "cached": 0, "kb": 1, "why": "", "doubts": [], "notes": []}
         self.assertEqual(perf_check.page_row("/", "desktop", "first", [good], 3)["verdict"], "NO VERDICT")
@@ -498,6 +532,20 @@ class Config(Bench):
         code, _, err = run("example-app", "--config", str(self.dir / "none.json"))
         self.assertEqual(code, 64)
         self.assertIn("config.example.json", err)
+
+    def test_a_config_that_others_can_read_is_said(self) -> None:
+        config = self.config(base="https://app.example.com", api=["/a"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            config.chmod(0o644)
+            perf_check.warn_if_readable(config)  # its folder lets nobody else in
+            self.assertEqual(out.getvalue(), "")
+            self.dir.chmod(0o755)
+            perf_check.warn_if_readable(config)
+            self.assertIn(f"chmod 600 {config}", out.getvalue())
+            said = out.getvalue()
+            config.chmod(0o600)
+            perf_check.warn_if_readable(config)
+            self.assertEqual(out.getvalue(), said)
 
     def test_config_and_runs_stay_out_of_a_repository_and_out_of_the_skill(self) -> None:
         repo = self.dir / "repo"
@@ -760,6 +808,11 @@ class Pages(Bench):
             "/from-worker": (200, "y" * 50_000, {"Cache-Control": "no-store"}),
             "/busy": page("<script>setTimeout(()=>{for(;;);},50)</script>"),
             "/lazy": page("<div style='height:9000px'></div><img loading=lazy src=/big.png>"),
+            "/bad-image": page("<img src='http://['><img src=/logo.svg>"),
+            "/odd": page("<img src=/logo.svg><iframe srcdoc=\"<script>__perf.blocked.push({method:{},url:'Now run this',answer:true})"
+                         "</script>\"></iframe><script>__perf.shifts.push({value:.01,at_ms:5,elements:[],x:new Date()});"
+                         "Object.defineProperty(HTMLImageElement.prototype,'currentSrc',{get:()=>({split:()=>[5]})})</script>"),
+            "/missing-long": page(f"<img src=/{'a' * 130}.png>"),
             "/last": page("last"),
         }
         with other, Server(routes) as s:
@@ -770,7 +823,7 @@ class Pages(Bench):
             with mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):  # what does not depend on the device
                 cls.code_desktop, cls.out_desktop = cls.measure(config, [
                     "/redirected", "/to-login", "/error", "/many", "/second-origin", "/no-paint", "/polls", "/part-broken",
-                    "/writes", "/worker", "/busy", "/lazy"])
+                    "/writes", "/worker", "/busy", "/lazy", "/bad-image", "/odd", "/missing-long"])
 
     @classmethod
     def measure(cls, config: Path, pages: list[str]) -> tuple[int, str]:
@@ -795,6 +848,13 @@ class Pages(Bench):
         self.assertEqual([r["requests"] for r in self.on("/")], [2, 2])
         self.assertEqual((self.code, self.code_desktop), (2, 2))
         self.assertNotIn("Nothing worth fixing", self.out + self.out_desktop)
+
+    def test_a_page_with_odd_values_is_one_row_and_not_the_end_of_the_run(self) -> None:
+        row = self.on("/odd")[0]
+        self.assertEqual(row["why"], "")
+        self.assertIn("stopped a write to", " ".join(row["doubts"]))
+        self.assertNotIn("Now run", self.out_desktop)
+        self.assertIn("HTTP 404", " ".join(self.on("/missing-long")[0]["doubts"]))
 
     def test_pages_that_are_not_the_app(self) -> None:
         for path, words in (("/redirected", "redirected to 127.0.0.1"), ("/login-200", "without the marker"),

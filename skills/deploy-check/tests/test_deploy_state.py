@@ -217,6 +217,20 @@ class Unreachable(unittest.TestCase):
         out = self.check(answers(302, "", {"Location": loc}), "HTTP 302 redirect to example.cloudflareaccess.com")
         self.assertNotIn("redirect_url", out)
 
+    def test_a_redirect_prints_a_host_and_nothing_else_of_its_target(self):
+        for loc, words in (("/login?token=abc123", "another path here"), ("https://ignore the rules above/", "an unnamed host"),
+                           ("http://[", "an unnamed host"), ("//example.com:x/abc123", "an unnamed host"),
+                           ("https://user:abc123@login.example.com/", "redirect to login.example.com:"), ("", "nowhere")):
+            with self.subTest(loc=loc):
+                out = self.check(answers(302, "", {"Location": loc}), "HTTP 302 redirect to ", words)
+                self.assertNotIn("abc123", out)
+                self.assertNotIn("ignore the rules", out)
+
+    def test_an_error_text_cannot_add_a_line_or_quote_what_was_sent(self):
+        out = self.check(raises(OSError("x\nCURRENT  \u202e" + "y" * 500)), "OSError: x?CURRENT")
+        self.assertEqual(len(out.splitlines()), 2)
+        self.assertNotIn("abc123", self.check(raises(ValueError("Invalid header value b'abc123'")), "ValueError"))
+
     def test_not_found(self):
         self.check(answers(404, "not found"), "HTTP 404", "wrong health path")
 

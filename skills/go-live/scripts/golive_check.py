@@ -107,7 +107,9 @@ Fetch = Callable[[str, float, dict[str, str]], Response]
 
 def fetch(url: str, timeout: float, headers: dict[str, str]) -> Response:
     """GET url with these headers, never following a redirect. Any HTTP status is returned."""
-    opener = urllib.request.build_opener(deploy_state._NoRedirect)
+    # A loopback address is this machine: through the proxy of the environment, the request would leave it.
+    direct = [urllib.request.ProxyHandler({})] if _loopback(urllib.parse.urlsplit(url).hostname) else []
+    opener = urllib.request.build_opener(deploy_state._NoRedirect, *direct)
     req = urllib.request.Request(url, method="GET", headers={
         "Accept": "application/json", "User-Agent": "golive-check", **headers})
     try:
@@ -156,7 +158,7 @@ def refusal(url: str, ans: Answer, timeout: float) -> tuple[int, str | None] | N
     if ans.resp is None or status_word(url, ans, timeout)[0] != "REFUSED":
         return None
     loc = ans.resp.headers.get("Location") or ans.resp.headers.get("location") or ""
-    host = urllib.parse.urlsplit(urllib.parse.urljoin(url, loc)).hostname if 300 <= ans.resp.status < 400 else None
+    host = deploy_state.host_of(deploy_state.split_url(loc, url)) if 300 <= ans.resp.status < 400 else None
     return ans.resp.status, host
 
 
@@ -171,16 +173,16 @@ def parse_paste(text: str) -> tuple[Answer | None, str]:
 def redirect(url: str, resp: Response) -> tuple[str, str]:
     """(word, reason) for a 3xx. Prints the target's host, and on the same host its path, never a query."""
     loc = resp.headers.get("Location") or resp.headers.get("location") or ""
-    target = urllib.parse.urlsplit(urllib.parse.urljoin(url, loc))
+    target = deploy_state.split_url(loc, url)
     here = urllib.parse.urlsplit(url)
     if not loc:
         return "MISSING", f"HTTP {resp.status} redirect with no target"
-    if target.hostname != here.hostname:
-        return "REFUSED", (f"HTTP {resp.status} redirect to {target.hostname or 'an unnamed host'}: "
+    if target is None or target.hostname != here.hostname:
+        return "REFUSED", (f"HTTP {resp.status} redirect to {deploy_state.host_of(target)}: "
                            "behind sign-in, so a client with no browser is not let through")
     port = f":{target.port}" if target.port else ""
-    where = (f"{target.scheme}://{target.hostname}{port}{target.path}" if target.scheme != here.scheme
-             else target.path or "/")
+    path = deploy_state.plain(urllib.parse.quote(target.path or "/", safe="/%:@~+,;="), 120)  # no spaces: not prose
+    where = f"{target.scheme}://{target.hostname}{port}{path}" if target.scheme != here.scheme else path
     if SIGN_IN.search(target.path):
         return "REFUSED", f"HTTP {resp.status} redirect to {where}: the app's own sign-in"
     return "MISSING", f"HTTP {resp.status} redirect to {where}: check the URL that answers itself"
@@ -358,9 +360,12 @@ def credentials(specs: list[str], url: str) -> tuple[dict[str, str], str]:
     for spec in specs:
         name, sep, var = spec.partition("=")
         if not sep or not HEADER_NAME.fullmatch(name) or not ENV_NAME.fullmatch(var):
-            return {}, f"--header takes NAME=ENV_VAR, not {spec.partition('=')[0]}=..."
+            return {}, "--header takes NAME=ENV_VAR, the name of an environment variable and not a value"  # not echoed
         if not os.environ.get(var):
-            return {}, f"environment variable {var} (for header {name}) is not set"
+            return {}, f"the environment variable named for header {name} is not set"  # its name may be the secret itself
+        if not re.fullmatch(r"[\t\x20-\x7e\xa0-\xff]+", os.environ[var]):
+            return {}, (f"environment variable {var} (for header {name}) holds a line break or another character "
+                        "that a header cannot carry")
         out[name] = os.environ[var]
     return out, ""
 

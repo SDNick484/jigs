@@ -165,7 +165,48 @@ IMAGES = r"""() => Promise.all([...document.images].filter(i => i.currentSrc).ma
 
 
 def say(text: str = "") -> None:
-    print(text, flush=True)
+    """One line. A page chooses much of what is said here (names, URLs), so it must not add lines of its own."""
+    line = "".join(c if c.isprintable() else "?" for c in text)
+    print(line if len(line) <= 1000 else line[:1000] + "...", flush=True)
+
+
+def brief(text: Any, most: int = 120) -> str:
+    text = str(text)
+    return text if len(text) <= most else text[:most] + "..."
+
+
+HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"}
+
+
+def is_number(value: Any) -> bool:
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # an integer of a thousand digits
+        return False
+
+
+def element_name(what: Any) -> str:
+    """div#id.class > p, with no spaces but around the >: an id can hold a whole sentence."""
+    return brief(" > ".join(re.sub(r"[^\w.#:/\[\]-]", "?", part) for part in str(what).split(" > ")), 100)
+
+
+def read_shifts(found: Any) -> list[dict[str, Any]]:
+    """The layout shifts as the page gave them. Its scripts can change that object, so only the right shape is kept."""
+    def is_box(b: Any) -> bool:
+        return isinstance(b, list) and len(b) == 4 and all(map(is_number, b))
+    out = []
+    for s in found if isinstance(found, list) else []:
+        if isinstance(s, dict) and is_number(s.get("value")) and is_number(s.get("at_ms")) and isinstance(s.get("elements"), list):
+            named = [{"what": element_name(e.get("what")), "from": e["from"], "to": e["to"]} for e in s["elements"]
+                     if isinstance(e, dict) and is_box(e.get("from")) and is_box(e.get("to"))]
+            out.append({"at_ms": s["at_ms"], "value": s["value"], "recent_input": s.get("recent_input") is True, "elements": named})
+    return out
+
+
+def read_blocked(found: Any) -> list[dict[str, Any]]:
+    """The writes that were stopped, from any frame, a third party's included: a method and a URL, and no other text."""
+    return [{"method": b["method"] if isinstance(b.get("method"), str) and b["method"] in HTTP_METHODS else "a write to", "url": str(b.get("url")),
+             "answer": bool(b.get("answer"))} for b in (found if isinstance(found, list) else []) if isinstance(b, dict)]
 
 
 # ---- rows and verdicts ----
@@ -284,16 +325,18 @@ def say_page(row: dict[str, Any]) -> None:
 # ---- API routes, standard library only ----
 
 def without_query(url: str) -> str:
-    return urllib.parse.urlsplit(url)._replace(query="", fragment="").geturl()
+    parts = deploy_state.split_url(url)
+    return parts._replace(query="", fragment="").geturl() if parts else url
 
 
 def status_why(status: int, headers: Any, url: str) -> str:
     """Why an answer that is not 200 is not the route. A redirect's query is never printed: it can hold a token."""
     if 300 <= status < 400:
-        target = urllib.parse.urlsplit(urllib.parse.urljoin(url, headers.get("Location") or ""))
+        target = deploy_state.split_url(headers.get("Location") or "", url)
         here = urllib.parse.urlsplit(url)
-        where = (target.hostname if target.hostname != here.hostname else
-                 f"{target.scheme} on the same host" if target.scheme != here.scheme else target.path)
+        where = (deploy_state.host_of(target) if target is None or target.hostname != here.hostname else
+                 f"{target.scheme} on the same host" if target.scheme != here.scheme else
+                 brief(urllib.parse.quote(target.path, safe="/%:@~+,;=")))
         return f"HTTP {status} redirect to {where}: a sign-in page, or another address for this route"
     hint = deploy_state.STATUS_HINT.get(status, "")
     return f"HTTP {status}" + (f": {hint}" if hint else "")
@@ -524,10 +567,12 @@ class Traffic:
 
 
 def short(url: str, page_url: str) -> str:
-    """A path for the app's own files; //host/path for another origin's."""
-    a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(page_url)
-    path = (a.path or "/") + (f"?{a.query}" if a.query else "")
-    return path if a.netloc == b.netloc else f"//{a.netloc}{path}"
+    """A path for the app's own files; //host/path for another origin's. Escaped, so that it cannot read as prose."""
+    a, b = deploy_state.split_url(url), urllib.parse.urlsplit(page_url)
+    if a is None or a.scheme not in ("http", "https"):
+        return "a URL that does not parse"
+    path = urllib.parse.quote((a.path or "/") + (f"?{a.query}" if a.query else ""), safe="/%:@~+,;=?&!$'()*[]|")
+    return path if a.netloc == b.netloc else f"//{urllib.parse.quote(a.netloc, safe=':@[]%')}{path}"
 
 
 def is_poll(row: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
@@ -544,7 +589,7 @@ def count(n: int, thing: str) -> str:
 
 def listed(items: list[str], most: int = 3) -> str:
     items = list(dict.fromkeys(items))
-    return ", ".join(items[:most]) + (f", and {len(items) - most} more" if len(items) > most else "")
+    return ", ".join(brief(i) for i in items[:most]) + (f", and {len(items) - most} more" if len(items) > most else "")
 
 
 def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Namespace) -> dict[str, Any]:
@@ -587,7 +632,7 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
         blocked = []
         for frame in page.frames:
             try:
-                blocked += frame.evaluate("() => window.__perf ? window.__perf.blocked : []")
+                blocked += read_blocked(frame.evaluate("() => window.__perf ? window.__perf.blocked : []"))
             except Error:
                 pass  # a frame that went away; the page itself was read above
         want, here = urllib.parse.urlsplit(url), urllib.parse.urlsplit(page.url)
@@ -619,7 +664,7 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
                          f"the wait ended after {opts.settle_cap:g} s" + (", and the request count depends on it" if polls else ""))
         elif capped:
             doubts.append(f"still making requests after {opts.settle_cap:g} s: the real numbers are higher")
-        bad = [f"{short(r['url'], url)} {r['error'] or 'HTTP ' + str(r['status'])}" for r in rows
+        bad = [f"{brief(short(r['url'], url), 90)} {r['error'] or 'HTTP ' + str(r['status'])}" for r in rows
                if r["error"] or (r["status"] or 0) >= 400]
         if bad:
             doubts.append(f"{len(bad)} of its requests failed ({listed(bad)}): the page may be incomplete")
@@ -631,14 +676,14 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
         if wrote := [f"{r['method']} {short(without_query(r['url']), url)}" for r in rows
                      if r["method"] not in ("GET", "HEAD", "OPTIONS")]:
             doubts.append(f"the page sent {listed(wrote)} in a way this check cannot stop, so it was not loaded again")
-        out.update({k: got[k] for k in ("ttfb_ms", "lcp_ms", "cls")}, requests=len(rows), cached=sum(r["cached"] for r in rows),
-                   kb=sum(r["bytes"] for r in rows) / 1024, stop=bool(unfinished or wrote), shifts=got["shifts"])
+        out.update({k: got[k] if is_number(got[k]) else None for k in ("ttfb_ms", "lcp_ms", "cls")}, requests=len(rows), cached=sum(r["cached"] for r in rows),
+                   kb=sum(r["bytes"] for r in rows) / 1024, stop=bool(unfinished or wrote), shifts=read_shifts(got["shifts"]))
         out["files"] = [{"url": short(r["url"], url), "type": r["type"], "status": r["status"], "kb": round(r["bytes"] / 1024, 1),
                          "from_cache": r["cached"], "content_type": header(r["headers"], "content-type"),
                          "cache": cache_of(r["headers"])} for r in rows if not r["hop"]]
         try:
             out["images"] = image_list(page.evaluate(IMAGES), out["files"], url, 2 if net else 1)
-        except Error:
+        except (Error, ValueError, TypeError, LookupError, AttributeError, ArithmeticError):  # what the page gives here can have any shape
             out["images"] = None
         return out
     except Error as e:  # the page or the browser went away under us
@@ -725,7 +770,7 @@ def say_cache(row: dict[str, Any]) -> None:
         return f"{count(len(hits), 'file')}: {value}" + (f" ({from_cdn} from a cache in front of the app)" if from_cdn else "")
     page = files[0]["cache"].get("cache-control", "none sent")
     hit = cache_hit(files[0]["cache"])
-    say(f"      cache-control: the page: {page}" + (f" ({hit})" if hit else "")
+    say(f"      cache-control: the page: {brief(page)}" + (f" ({hit})" if hit else "")
         + "".join(f"; {one(v, h)}" for v, h in sorted(groups.items(), key=lambda g: -len(g[1]))[:4]))
 
 
@@ -756,7 +801,7 @@ def say_detail(row: dict[str, Any]) -> None:
     for i in big[:10]:
         natural = "x".join(map(str, i["natural"])) if i["natural"] else "size not known"
         shown = "x".join(map(str, i["shown"])) if i["shown"] else "size not known"
-        say(f"        {i['src']}  {i['kb']:.0f} KB  {natural}, shown {shown}  ({i['oversized']})")
+        say(f"        {brief(i['src'])}  {i['kb']:.0f} KB  {natural}, shown {shown}  ({i['oversized']})")
     if len(shifts) > 5 or len(big) > 10 or any(len(s["elements"]) > 3 for s in shifts):
         say("        the rest are in the saved file")
 
@@ -1094,6 +1139,16 @@ def keep_private(path: Path, what: str) -> Path:
     return path
 
 
+def warn_if_readable(config: Path) -> None:
+    """Only a warning: on some mounted disks a mode cannot be changed."""
+    try:
+        file, folder = config.stat().st_mode, config.parent.stat().st_mode
+    except OSError:
+        return  # the read that follows says why
+    if os.name == "posix" and file & 0o077 and folder & 0o077:
+        say(f"note: other users of this computer can open {config}, which holds real addresses: chmod 600 {config}")
+
+
 def wanted(cfg: dict[str, Any], opts: argparse.Namespace) -> tuple[list[str], list[str]]:
     return tuple([p for p in dict.fromkeys(cfg.get(kind, [])) if not opts.only or p in opts.only] for kind in ("api", "pages"))
 
@@ -1174,11 +1229,12 @@ def compare_files(old_path: Path, new_path: Path) -> int:
 def run_apps(opts: argparse.Namespace) -> int:
     config = keep_private(opts.config, "the config")
     runs = keep_private(opts.runs, "the folder for saved runs")
+    warn_if_readable(config)
     try:
         apps = check_config(json.loads(config.read_text(encoding="utf-8")))
     except OSError as e:
         raise Usage(f"cannot read {config} ({e.strerror}): copy {SKILL_DIR / 'references' / 'config.example.json'} there "
-                    "and fill it in") from e
+                    "and fill it in, readable by you only (chmod 700 for the folder, 600 for the file)") from e
     except ValueError as e:
         raise Usage(f"{config} is not valid JSON: {e}") from e
     for app in opts.apps:  # every mistake before the first request

@@ -77,6 +77,26 @@ class Repo(unittest.TestCase):
         self.assertIn("FAIL", out.splitlines()[0])
         self.assertIn("shared/remote.py", out)
 
+    def test_a_file_moved_away_is_a_change_to_it(self):
+        git(self.root, "checkout", "-q", "main")
+        self.commit({"shared.lock": "one line that is long enough to be found again\n" * 5, "deploy/install.sh": "echo installs it\n" * 9})
+        git(self.root, "checkout", "-q", "-B", "work")
+        git(self.root, "mv", "shared.lock", "other.txt")
+        git(self.root, "mv", "deploy/install.sh", "setup.sh")
+        git(self.root, "commit", "-qm", "move")
+        code, out = self.run_check("--forbid", "shared.lock", "--installer", "deploy/*")
+        self.assertEqual(code, 1, out)
+        self.assertIn("shared or generated file: shared.lock", out)
+        self.assertIn("touches the installer (deploy/install.sh)", out)
+        self.assertIn("changed: other.txt", out)
+
+    def test_a_name_that_git_would_quote_is_matched_and_stays_on_its_line(self):
+        self.commit({"docs/caf\u00e9.md": "x", "docs/a\n  fail: b.md": "x"})
+        code, out = self.run_check("--forbid", "docs/caf\u00e9.md")
+        self.assertEqual(code, 1, out)
+        self.assertIn("docs/caf\u00e9.md", out)
+        self.assertNotIn("\n  fail: b.md", out)
+
     def test_a_file_that_belongs_to_another_lane_fails(self):
         self.commit({"app.py": "x = 1\n", "routes.py": "r = 1\n"})
         self.write(".queue/PR_BODY.md", GOOD_BODY)

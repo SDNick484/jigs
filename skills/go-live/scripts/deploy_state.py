@@ -55,6 +55,7 @@ COMMIT_KEYS = ("commit", "git_commit", "commit_sha", "git_sha", "gitsha", "sha",
 HEX = re.compile(r"[0-9a-f]{7,40}")
 DESCRIBE = re.compile(r".*-g([0-9a-f]{7,40})(?:-dirty)?")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+HOST = re.compile(r"[A-Za-z0-9._:-]{1,253}")
 
 # What an HTTP status from a health URL usually means, for the UNREACHABLE line.
 STATUS_HINT = {
@@ -120,6 +121,28 @@ def gh(*args: str) -> Any:
     return json.loads(out) if out.strip() else {}
 
 
+def plain(text: Any, most: int = 200) -> str:
+    """Text from the other end, fit for one line of output: it can say anything, and an agent reads this."""
+    line = "".join(c if " " <= c <= "~" else "?" for c in str(text))
+    return line if len(line) <= most else line[:most] + "..."
+
+
+def split_url(url: str, base: str = "") -> urllib.parse.SplitResult | None:
+    """None for a URL that does not parse, such as http://[."""
+    try:
+        parts = urllib.parse.urlsplit(urllib.parse.urljoin(base, url))
+        parts.port  # raises when it is not a number
+    except ValueError:
+        return None
+    return parts
+
+
+def host_of(parts: urllib.parse.SplitResult | None) -> str:
+    """The host, when it looks like one."""
+    host = parts.hostname if parts else None
+    return host if host and HOST.fullmatch(host) else "an unnamed host"
+
+
 def unreachable_reason(err: BaseException, timeout: float) -> str:
     reason: Any = err.reason if isinstance(err, urllib.error.URLError) else err
     if isinstance(reason, (TimeoutError, socket.timeout)):
@@ -129,16 +152,20 @@ def unreachable_reason(err: BaseException, timeout: float) -> str:
     if isinstance(reason, socket.gaierror):
         return "the hostname does not resolve"
     if isinstance(reason, ssl.SSLError):
-        return f"TLS failed: {getattr(reason, 'reason', None) or reason}"
+        return f"TLS failed: {plain(getattr(reason, 'reason', None) or reason)}"
     if isinstance(reason, (ConnectionResetError, http.client.HTTPException)):
         return "connection reset: something answered and hung up (TLS to a plain HTTP port?)"
-    return f"{type(reason).__name__}: {reason}"
+    if isinstance(reason, ValueError):  # its text can quote what was sent, credentials included
+        return f"{type(reason).__name__}: the request could not be made"
+    return f"{type(reason).__name__}: {plain(reason)}"
 
 
 def status_reason(resp: Response) -> str:
     if 300 <= resp.status < 400:
         loc = resp.headers.get("Location") or resp.headers.get("location") or ""
-        host = urllib.parse.urlsplit(loc).netloc or loc or "nowhere"
+        parts = split_url(loc)
+        # Never the path or the query: a query can hold a token.
+        host = "nowhere" if not loc else "another path here" if parts and not parts.netloc else host_of(parts)
         return f"HTTP {resp.status} redirect to {host}: an access login or another route, not the service"
     hint = STATUS_HINT.get(resp.status, "")
     return f"HTTP {resp.status}" + (f": {hint}" if hint else "")
