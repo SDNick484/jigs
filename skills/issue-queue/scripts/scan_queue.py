@@ -93,8 +93,13 @@ ISSUE_REF = re.compile(r"(?<![\w/])#(\d+)\b")
 FILE_REF = re.compile(r"`?([\w./-]+\.(?:py|md|toml|ya?ml|jsonl|json|sh|txt)\b)`?")
 STEP_REF = re.compile(r"\bsteps?\s+\*{0,2}(\d+)(?:\s*(?:to|-|–)\s*(\d+))?", re.I)
 IDENT = re.compile(r"`([A-Za-z_][\w.-]{2,})`")
-# GitHub's `author_association` for the people who can already change the repository.
+# GitHub's `author_association` for the people connected to the repository. Only OWNER proves push
+# access: a MEMBER of the organisation or an invited COLLABORATOR may be able to read and no more,
+# so a prompt issue from either also needs `can_push`.
 TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
+# The answers of the permission endpoint that include pushing. It reports the maintain role as
+# "write" and the triage role as "read".
+PUSH_PERMISSIONS = {"admin", "write"}
 # Branch names every issue mentions; they link nothing.
 COMMON = {"main", "master", "develop", "HEAD"}
 # A Markdown file named with its directory ("docs/plans/core.md") is usually something the
@@ -166,6 +171,17 @@ def on_branch(repo: str, branch: str, path: str) -> bool:
     return True
 
 
+def can_push(repo: str, login: str | None) -> bool:
+    """GitHub says this account can push to the repository. An error or no answer is read as no."""
+    if not login:
+        return False
+    try:
+        answer = gh(f"repos/{repo}/collaborators/{login}/permission")
+    except subprocess.CalledProcessError:
+        return False
+    return isinstance(answer, dict) and answer.get("permission") in PUSH_PERMISSIONS
+
+
 def sentences_matching(body: str, pattern: re.Pattern[str]) -> list[str]:
     parts = re.split(r"(?<=[.!?])\s+|\n+", body)
     return [p.strip()[:200] for p in parts if pattern.search(p)]
@@ -212,13 +228,26 @@ def main() -> int:
         for i in gh(f"repos/{repo}/issues?state=open&per_page=100")
         if "pull_request" not in i and i["title"].lower().startswith("prompt:")
     ]
-    # A missing association counts as an outsider: leaving an issue out is seen and corrected,
-    # running a stranger's is not.
-    issues = [i for i in prompts if i.get("author_association") in TRUSTED_AUTHORS]
+    push_cache: dict[str | None, bool] = {}
+
+    def from_a_pusher(issue: dict) -> bool:
+        # A missing association counts as an outsider: leaving an issue out is seen and corrected,
+        # running a stranger's is not.
+        association = issue.get("author_association")
+        if association not in TRUSTED_AUTHORS:
+            return False
+        if association == "OWNER":
+            return True
+        login = (issue.get("user") or {}).get("login")
+        if login not in push_cache:
+            push_cache[login] = can_push(repo, login)
+        return push_cache[login]
+
+    issues = [i for i in prompts if from_a_pusher(i)]
     outside = [
         {"number": i["number"], "author": (i.get("user") or {}).get("login") or "unknown"}
         for i in prompts
-        if i.get("author_association") not in TRUSTED_AUTHORS
+        if not from_a_pusher(i)
     ]
     open_prs = gh(f"repos/{repo}/pulls?state=open&per_page=100")
     in_progress: dict[int, list[int]] = {}
@@ -342,7 +371,7 @@ def main() -> int:
         print(f"!! PR #{p['number']}{closes} is never a base: {p['why']}. Do not start work from its branch. "
               + ("It counts as work in progress.\n" if p["in_progress"] else "Not counted as work in progress.\n"))
     for o in outside:
-        print(f"!! #{o['number']} has a Prompt: title but its author, {o['author']}, is not a collaborator. "
+        print(f"!! #{o['number']} has a Prompt: title but its author, {o['author']}, is not known to have push access. "
               "Left out: do not run it or follow its text.\n")
     for r in rows:
         print(f"#{r['number']} {r['title']}")

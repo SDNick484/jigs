@@ -89,16 +89,22 @@ class Patterns(unittest.TestCase):
         )
 
 
+def gh_error(code: int) -> subprocess.CalledProcessError:
+    return subprocess.CalledProcessError(1, "gh", stderr=f"gh: Not Found (HTTP {code})")
+
+
 class FakeGh:
     """Answers scan_queue.gh(path). `tree` is the set of paths on the default branch, or None
-    for a repository with no commits."""
+    for a repository with no commits. `permissions` is what the permission endpoint answers per
+    login; an exception in it is raised, and a login that is not in it gets a 404."""
 
-    def __init__(self, issues, tree=frozenset(), pulls=(), repo=None):
+    def __init__(self, issues, tree=frozenset(), pulls=(), repo=None, permissions=None):
         self.issues, self.tree, self.pulls = issues, tree, list(pulls)
         self.repo = {"default_branch": "main", **(repo or {})}
+        self.permissions, self.permission_lookups = permissions or {}, []
 
     def absent(self, code: int):
-        return subprocess.CalledProcessError(1, "gh", stderr=f"gh: Not Found (HTTP {code})")
+        return gh_error(code)
 
     def __call__(self, path: str):
         if path == "repos/owner/repo":
@@ -111,6 +117,13 @@ class FakeGh:
             if path.split("/contents/")[1].split("?")[0] not in self.tree:
                 raise self.absent(404)
             return {"type": "file"}
+        if path.startswith("repos/owner/repo/collaborators/") and path.endswith("/permission"):
+            login = path.split("/")[4]
+            self.permission_lookups.append(login)
+            answer = self.permissions.get(login, self.absent(404))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         if "/issues?" in path:
             return self.issues
         if "/pulls?" in path:
@@ -171,27 +184,67 @@ class DefaultBranch(unittest.TestCase):
 
 
 class Authors(unittest.TestCase):
-    """Anyone can open an issue on a public repository; only a collaborator's is a prompt to run."""
+    """Anyone can open an issue on a public repository; only one from someone who can push is a
+    prompt to run. A member or a collaborator may have read access only."""
 
     OUTSIDE = "**Needs the owner:** no\nText from outside, edits `other.py`."
 
     def test_only_people_who_can_push_are_in_the_queue(self):
         kinds = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None]
-        fake = FakeGh([prompt(n, BODY, kind) for n, kind in enumerate(kinds, 1)], tree={PLAN})
+        fake = FakeGh([prompt(n, BODY, kind, f"author-{n}") for n, kind in enumerate(kinds, 1)], tree={PLAN},
+                      permissions={"author-2": {"permission": "write"}, "author-3": {"permission": "admin"}})
         data = json.loads(scan(fake, "--json"))
         self.assertEqual([r["number"] for r in data["prompts"]], [1, 2, 3])
         self.assertEqual([o["number"] for o in data["prompts_from_outside"]], [4, 5, 6, 7])
+        # The owner needs no lookup, and an outsider gets none.
+        self.assertEqual(fake.permission_lookups, ["author-2", "author-3"])
+
+    def test_a_member_or_collaborator_who_cannot_push_is_left_out(self):
+        refused = {
+            "read": {"permission": "read", "role_name": "read"},
+            "triage": {"permission": "read", "role_name": "triage"},
+            "none": {"permission": "none"},
+            "no permission in the answer": {},
+            "an empty answer": [],
+            "not found": gh_error(404),
+            "not allowed to ask": gh_error(403),
+        }
+        for kind in ("MEMBER", "COLLABORATOR"):
+            for name, answer in refused.items():
+                with self.subTest(association=kind, answer=name):
+                    fake = FakeGh([prompt(1, BODY), prompt(2, self.OUTSIDE, kind, "someone")], tree={PLAN},
+                                  permissions={"someone": answer})
+                    data = json.loads(scan(fake, "--json"))
+                    self.assertEqual([r["number"] for r in data["prompts"]], [1])
+                    self.assertEqual(data["prompts_from_outside"], [{"number": 2, "author": "someone"}])
+                    out = scan(fake)
+                    self.assertIn("#2 has a Prompt: title but its author, someone, is not known to have push access", out)
+                    self.assertNotIn("Text from outside", out)
+                    self.assertNotIn("other.py", out)
+
+    def test_an_author_the_api_does_not_name_is_left_out(self):
+        issue = {**prompt(1, BODY, "MEMBER"), "user": None}
+        data = json.loads(scan(FakeGh([issue], tree={PLAN}), "--json"))
+        self.assertEqual(data["prompts"], [])
+        self.assertEqual(data["prompts_from_outside"], [{"number": 1, "author": "unknown"}])
+
+    def test_the_permission_is_asked_once_per_author(self):
+        fake = FakeGh([prompt(n, BODY, "MEMBER", "someone") for n in (1, 2, 3)], tree={PLAN},
+                      permissions={"someone": {"permission": "write", "role_name": "maintain"}})
+        data = json.loads(scan(fake, "--json"))
+        self.assertEqual([r["number"] for r in data["prompts"]], [1, 2, 3])
+        self.assertEqual(fake.permission_lookups, ["someone"])
 
     def test_an_outside_prompt_is_named_and_its_text_is_not_printed(self):
         fake = FakeGh([prompt(1, BODY), prompt(2, self.OUTSIDE, "NONE", "someone")], tree={PLAN})
         out = scan(fake)
         self.assertIn("owner/repo: 1 open prompt issue(s)", out)
-        self.assertIn("#2 has a Prompt: title but its author, someone, is not a collaborator", out)
+        self.assertIn("#2 has a Prompt: title but its author, someone, is not known to have push access", out)
         self.assertNotIn("Text from outside", out)
         self.assertNotIn("other.py", out)
 
     def test_nothing_is_printed_when_every_author_is_trusted(self):
-        self.assertNotIn("not a collaborator", scan(FakeGh([prompt(1, BODY)], tree={PLAN})))
+        self.assertNotIn("push access", scan(FakeGh([prompt(1, BODY)], tree={PLAN})))
 
 
 class PullRequestBases(unittest.TestCase):
