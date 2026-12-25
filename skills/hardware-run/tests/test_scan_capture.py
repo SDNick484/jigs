@@ -135,7 +135,7 @@ class ShapeTests(unittest.TestCase):
         for text in (f"{LAN_IP}:80:80", f"{LAN_IP}:12:30:45 GET /", f"{LAN_IP}-12-25", f"listen {LAN_IP}:53:53/udp",
                      "fd00:" + "10:20:30::5", "2606:" + "4700:10:20:30::1", "client_" + GLOBAL_V6, GLOBAL_V6 + "_eth0"):
             self.assertEqual(found(text), ["ip"], text)
-        for text in ("255.255.255.0", "::ffff:127.0.0.1", "::ffff:192.0.2.5", "239.255.255.250"):
+        for text in ("255." + "255.255.0", "::ffff:" + "127.0.0.1", "::ffff:" + DOC_IP, "239." + "255.255.250"):
             self.assertEqual(found(text), [], text)
 
     def test_times_hashes_and_blanks_are_not_hardware_addresses(self):
