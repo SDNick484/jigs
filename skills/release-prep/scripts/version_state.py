@@ -73,10 +73,21 @@ Ci = Callable[[str, str], "tuple[str, str, str]"]
 
 def git(root: Path, *args: str) -> str | None:
     """stdout of a read-only git command, or None when it fails. GIT_OPTIONAL_LOCKS=0 keeps even
-    `git status` from refreshing the index."""
+    `git status` from refreshing the index. A name or a message need not be UTF-8: such a byte is
+    kept in a form that git gets back unchanged, and `readable` makes it printable."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, env=env)
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=env,
+                          encoding="utf-8", errors="surrogateescape")
     return done.stdout if done.returncode == 0 else None
+
+
+def readable(value: Any) -> Any:
+    """The same text, list or dict with "?" for what is not UTF-8."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {readable(k): readable(v) for k, v in value.items()}
+    return [readable(v) for v in value] if isinstance(value, (list, tuple)) else value
 
 
 def version_key(v: str) -> tuple[Any, ...]:
@@ -471,6 +482,7 @@ def main(argv: list[str] | None = None, ci: Ci | None = run_ci) -> int:
         m = SLUG.search((git(root, "remote", "get-url", "origin") or "").strip())
         slug = f"{m.group(1)}/{m.group(2)}" if m else None
     result = build(root, str(opts["ref"]) or None, slug, None if opts["no-ci"] else ci)
+    result = readable(result)
     print(json.dumps(result, indent=2) if opts["json"] else render(result))
     return EXIT[result["state"]]
 

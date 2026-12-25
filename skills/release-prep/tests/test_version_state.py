@@ -368,6 +368,27 @@ class Origin(Base):
         subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
         return clone
 
+    def test_a_commit_message_that_is_not_utf8_is_read_and_printable(self):
+        released(self.repo)
+        (self.root / "msg").write_bytes(b"Fix \xff thing\n")
+        (self.repo / "n.txt").write_text("1")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-F", str(self.root / "msg"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = version_state.main([str(self.repo), "--no-ci"])
+        self.assertIn("Fix ? thing", out.getvalue())
+        self.assertEqual(code, 0)
+
+    @unittest.skipUnless(sys.platform == "linux", "needs a byte-string file name")
+    def test_a_default_branch_that_is_not_utf8_is_still_read(self):
+        clone = self.cloned(os.fsdecode(b"rel\xff"), 2)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            version_state.main([str(clone), "--no-ci", "--json"])
+        r = json.loads(out.getvalue())
+        self.assertEqual((r["ref"], len(r["commits"])), ("origin/rel?", 2))
+
     def test_a_default_branch_with_a_slash_is_read_by_its_whole_name(self):
         asked = []
         r = state(self.cloned("release/next", 2), ci=lambda slug, b: (asked.append(b), green(slug, b))[1])
