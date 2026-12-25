@@ -201,18 +201,33 @@ queue run issues many of them from several workers at once. A worker waiting for
 holds up its lane. Two ways to let a run through:
 
 - **Set the project's execution policy** to run commands in the sandbox, or to always proceed.
-  Workers stay inside `<clone>/.worktrees/` and never push or merge; only the orchestrator pushes
-  and opens pull requests.
-- **Or keep approvals and allowlist the routine prefixes**, so you are still asked before a push
-  or a new pull request:
-  - `python3`, `.venv/bin/python`, `.venv/bin/pip`
-  - `git status`, `git log`, `git diff`, `git fetch`, `git worktree`, `git checkout`,
-    `git rebase`, `git merge --ff-only`, `git add`, `git commit`, `git rev-parse`
-  - `mkdir -p`, `grep -qxF`, and `gh api repos/` if you are happy for reads to go unasked
-  - the target repository's own gate tools (`pytest`, `ruff`, `mypy` and so on)
+  The skill tells workers to stay inside `<clone>/.worktrees/` and never push or merge, and only
+  the orchestrator pushes and opens pull requests. Those are instructions, not a barrier: with
+  always proceed, nothing asks you before any command, and that includes a push, a merge, and a
+  release.
+- **Or keep approvals and allowlist only the read-only scripts**, each by its full path, so you
+  are still asked before a push, a merge, or a release:
+  - `python3 <skill-dir>/scripts/scan_queue.py`
+  - `python3 <skill-dir>/scripts/prepush_check.py`
+  - `python3 <skill-dir>/scripts/ledger_check.py`
 
-The skill writes its commands as `git -C <path> ...` and `<path>/.venv/bin/python -m ...` so
-they match by prefix. The setting names are Antigravity's as of November 2026.
+  Most of the others are left out because they have an option that changes something
+  (`landed.py --opened` moves a pull request, for one), and a prefix cannot leave an option out.
+  This is no barrier to an agent that can write to the scripts' folder or to the clone's
+  `.git/config` without asking you, and a redirect (`> file`) after an allowed command may go
+  unasked too.
+
+Expect many approvals with the second way. A shorter prefix is not a safe shortcut, because the
+allowlist matches how a command starts and not what it does:
+
+- `python3` and `.venv/bin/python` run any program, `merge_pr.py` included.
+- `gh api repos/` also matches a merge, a release, and a commit (`-X PUT`, `-f`). Naming the
+  method first does not help, since a later `-X` replaces it.
+- `git` commands can run other programs or write files (`git difftool -x`, `git rebase --exec`,
+  `git log --output`).
+- `pytest` and the other gate tools run the code on the branch, which can do anything you can.
+
+The setting names are Antigravity's as of November 2026.
 
 You don't write the header lines (`Builds on`, `Runs after`, `Needs the owner`) yourself. The
 skill derives them from the plan, so the plan is where to be precise. Per task:

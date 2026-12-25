@@ -64,6 +64,11 @@ class Repo(unittest.TestCase):
         self.assertTrue(out.startswith("OK"), out)
         self.assertIn("app.py", out)
 
+    def test_a_base_that_looks_like_a_git_option_writes_no_file(self):
+        with self.assertRaises(RuntimeError):
+            prepush_check.check(str(self.root), "--output=pwn", 7, [], [], [], self.root / "none")
+        self.assertEqual(list(self.root.glob("pwn*")), [])
+
     def test_a_forbidden_file_fails_and_is_named(self):
         self.commit({"shared/remote.py": "A = 2\n"})
         self.write(".queue/PR_BODY.md", GOOD_BODY)

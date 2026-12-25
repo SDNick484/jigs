@@ -179,6 +179,15 @@ class NoBranch(unittest.TestCase):
             ci_state.main([REPO, "7"], api=self.api_failing_with("gh: Not Found (HTTP 404)"))
 
 
+class RefInAUrl(unittest.TestCase):
+    def test_a_branch_name_cannot_be_cut_short(self):
+        asked = []
+        api = lambda path: (asked.append(path), {"sha": "a" * 40})[1]  # noqa: E731
+        for name in ("main#x", "main?x", "release/next"):
+            ci_state.resolve(api, REPO, f"ref:{name}")
+        self.assertEqual([p.split("/commits/")[1] for p in asked], ["main%23x", "main%3Fx", "release/next"])
+
+
 class SeveralApi:
     """Pull requests by number, each with a list of check-run lists: one per read, last repeated."""
 

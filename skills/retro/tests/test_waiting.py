@@ -134,6 +134,113 @@ class Issues(unittest.TestCase):
         self.assertNotIn(1, self.issues())
 
 
+class Edited(Recorded):
+    """The recorded answers with some items changed, permissions by login, and comments."""
+
+    def __init__(self, change=None, permissions=None, comments=(), **kw):
+        super().__init__(**kw)
+        self.change, self.permissions, self.comments = change or {}, permissions or {}, list(comments)
+
+    def __call__(self, *args: str):
+        path = args[-1]
+        if path.endswith("/permission"):
+            self.calls.append(args)
+            got = self.permissions.get(path.split("/")[-2])
+            if got is None:
+                raise subprocess.CalledProcessError(1, ["gh"], stderr="gh: Not Found (HTTP 404)\n")
+            return {"permission": got}
+        if "/comments" in path:
+            self.calls.append(args)
+            return self.comments
+        got = super().__call__(*args)
+        if "/pulls?" in path or "/issues?" in path:
+            for item in got:
+                item.update(self.change.get(item["number"], {}))
+        return got
+
+
+def author(association, login="someone", **kw):
+    return {"author_association": association, "user": {"login": login, "type": "User"}, **kw}
+
+
+class WhoseText(unittest.TestCase):
+    """Only text by someone with push access is shown, and it is shown as a quotation."""
+
+    def test_a_strangers_gate_is_not_the_owners_and_its_text_is_nowhere(self):
+        got = as_json("example/app")
+        self.assertNotIn(15, [r["number"] for r in got["waiting"]])
+        row = [r for r in got["not_counted"] if r["number"] == 15][0]
+        self.assertEqual((row["author"], row["title"]), ("stranger", None))
+        for out in (run("example/app")[1], run("example/app", "--json")[1]):
+            self.assertIn("stranger", out)
+            self.assertNotIn("evil.example", out)
+
+    def test_a_strangers_pull_request_still_counts_without_its_title(self):
+        api = Edited({1: author("NONE", "stranger", title="evil"), 2: author("CONTRIBUTOR", "stranger", title="evil"),
+                      3: author(None, "stranger", title="evil")})
+        code, out = run("example/app", api=api)
+        self.assertTrue(out.startswith("WAITING  3 green pull request(s)"), out)
+        self.assertIn("PR     example/app#1  11d  desk  (title not shown: its author, stranger,", out)
+        self.assertIn("example/app#2  7d  FAILED  (title not shown", out)
+        self.assertIn("example/app#3  4d  draft  (title not shown", out)
+        self.assertNotIn("evil", out)
+
+    def test_a_member_needs_push_access_and_is_asked_about_once(self):
+        change = {10: author("MEMBER", "reader"), 12: author("COLLABORATOR", "writer"),
+                  13: author("MEMBER", "reader"), 1: author("MEMBER", "unknowable")}
+        api = Edited(change, {"reader": "read", "writer": "write"})
+        got = as_json("example/app", api=api)
+        self.assertEqual([r["number"] for r in got["waiting"] if r["kind"] == "ISSUE"], [12])
+        self.assertIsNone([r for r in got["waiting"] if r["number"] == 1][0]["title"])
+        self.assertEqual(len([c for c in api.calls if "/reader/permission" in c[-1]]), 1)
+
+    def test_a_bot_is_shown_only_from_a_branch_of_the_repository(self):
+        self.assertIn('"Bump the python group with 2 updates"', run("example/app")[1])
+        fork = {"head": {"sha": SHAS["bot"], "repo": {"full_name": "stranger/app"}}}
+        self.assertNotIn("Bump the python", run("example/app", api=Edited({5: fork}))[1])
+
+    def test_shown_text_cannot_start_a_line_or_leave_its_quotes(self):
+        title = 'x"\nISSUE  a/b#1\u2028PR\x1b[2J\u202e end'
+        out = run("example/app", api=Edited({10: {"title": title}}))[1]
+        self.assertIn('"x\\" ISSUE a/b#1 PR [2J end"', out)
+        self.assertEqual(len(out.splitlines()), len(run("example/app")[1].splitlines()))
+
+
+class Catalog(unittest.TestCase):
+    CLOSED = {"state": "closed", "state_reason": "not_planned"}
+
+    def test_states_and_only_prompt_issues(self):
+        api = Edited({11: {"state": "closed", "state_reason": "completed"}, 12: self.CLOSED},
+                     comments=[author("OWNER", "owner", body="Too narrow"), author("NONE", "stranger", body="evil")])
+        code, out = run("--catalog", "example/app", api=api)
+        self.assertEqual(code, 0)
+        self.assertEqual([ln.split("  ")[:2] for ln in out.splitlines()[1:]],
+                         [["REJECTED", "example/app#12"], ["DONE", "example/app#11"], ["OPEN", "example/app#10"]])
+        self.assertIn('reason: "Too narrow"', out)
+        self.assertNotIn("evil", out)
+
+    def test_a_strangers_prompt_is_neither_queued_nor_rejected(self):
+        for change in ({}, self.CLOSED):
+            api = Edited({12: author("NONE", "stranger", title="Prompt: evil", **change)})
+            out = run("--catalog", "example/app", api=api)[1]
+            self.assertIn("NOT COUNTED  example/app#12  (title not shown: its author, stranger,", out)
+            self.assertNotIn("evil", out)
+            self.assertFalse([c for c in api.calls if "/comments" in c[-1]])
+
+    def test_a_duplicate_is_not_finished_work(self):
+        api = Edited({12: {"state": "closed", "state_reason": "duplicate"}})
+        self.assertIn("DUPLICATE  example/app#12", run("--catalog", "example/app", api=api)[1])
+
+    def test_a_rejection_only_a_stranger_explained_has_no_reason(self):
+        api = Edited({12: self.CLOSED}, comments=[author("NONE", "stranger", body="evil")])
+        self.assertIn("no reason from anyone with push access", run("--catalog", "example/app", api=api)[1])
+
+    def test_unreadable_and_usage(self):
+        self.assertEqual(run("--catalog", "example/gone", api=Recorded(missing={"example/gone"}))[0], 5)
+        self.assertEqual(run("--catalog")[0], 64)
+        self.assertEqual(run("--catalog", "a/b", "c/d")[0], 64)
+
+
 class Output(unittest.TestCase):
     def test_oldest_first_across_repositories_and_kinds(self):
         got = as_json("example/app", "example/lib")["waiting"]

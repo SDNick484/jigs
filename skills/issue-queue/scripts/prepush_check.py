@@ -58,7 +58,7 @@ def check(worktree: str, base: str, issue: int, forbid: list[str], other_lane: l
     """Return (failures, things to read, changed files)."""
     fails: list[str] = []
     reads: list[str] = []
-    changed = [f for f in git(worktree, "diff", "--name-only", f"{base}...HEAD").splitlines() if f]
+    changed = [f for f in git(worktree, "diff", "--name-only", "--end-of-options", f"{base}...HEAD", "--").splitlines() if f]
 
     if not changed:
         fails.append(f"no commits on this branch since {base}: the worker has not committed its work")
