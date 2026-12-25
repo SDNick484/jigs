@@ -132,7 +132,8 @@ class ShapeTests(unittest.TestCase):
             self.assertEqual(found(text), [], text)
 
     def test_an_address_next_to_something_else_is_still_one(self):
-        for text in (f"{LAN_IP}:80:80", f"{LAN_IP}:12:30:45 GET /", f"{LAN_IP}-12-25", f"listen {LAN_IP}:53:53/udp",
+        for text in (f"{LAN_IP}:80:80", f"{LAN_IP}:00:00:00:00:00:00", "fd00:" + "10:20:30:40:50:60:70", "ff02::" + "1:ffa1:b2c3",
+                     f"{LAN_IP}:12:30:45 GET /", f"{LAN_IP}-12-25", f"listen {LAN_IP}:53:53/udp",
                      "fd00:" + "10:20:30::5", "2606:" + "4700:10:20:30::1", "client_" + GLOBAL_V6, GLOBAL_V6 + "_eth0"):
             self.assertEqual(found(text), ["ip"], text)
         for text in ("255." + "255.255.0", "::ffff:" + "127.0.0.1", "::ffff:" + DOC_IP, "239." + "255.255.250"):
@@ -145,11 +146,11 @@ class ShapeTests(unittest.TestCase):
             self.assertEqual(found(BARE_MAC, key), ["mac"], key)
 
     def test_only_a_version_under_a_version_key_is_not_an_address(self):
-        for key in ("switch_ip", "switch", "fw_wan_ip", "firmware_server", "releaseHost", "software"):
+        for key in ("switch_ip", "switch", "fw_wan_ip", "hw_controller", "hwPeer", "firmware_server", "releaseHost", "software"):
             self.assertEqual(found(LAN_IP, key), ["ip"], key)
         self.assertEqual(found(f"http://{LAN_IP}/fw.bin", "firmware"), ["ip"])
         self.assertEqual(found(GLOBAL_V6, "version"), ["ip"])
-        for key in ("sw", "fw_version", "firmwareVersion", "build", "hw"):
+        for key in ("sw", "fw_version", "firmwareVersion", "build", "hw", "server_version", "gatewayFirmware"):
             self.assertEqual(found(FOUR_PART_VERSION, key), [], key)
             self.assertEqual(found("v" + FOUR_PART_VERSION + "-rc1", key), [], key)
 
@@ -194,13 +195,33 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(rules(scan({"password": ["abc"]})[1]), [("password[0]", "secret-key")])
         self.assertEqual(rules(scan({"auth": {"mode": "pairing"}, "params": [{"name": "volume", "value": "9"}]})[1]), [])
 
+    def test_a_word_about_a_credential_counts_only_after_it(self):
+        for key, value in (("ap_mode_password", "hunter2"), ("ap_mode_password", "4096"), ("apModePassword", "sunshine"), ("status_token", "k9x2b7"),
+                           ("secret_pin", "abcd12"), ("access_token_bearer", "abcdefgh"), ("pin", "031-45-154"), ("pin", "1234 5678")):
+            self.assertEqual(found(value, key), ["secret-key"], key)
+        self.assertEqual((found(4096, "max_tokens"), found("x1", "password_type")), ([], []))
+        for text in ("ap_mode_password=hunter2", "wifi_pass: sunshine", "auth_token: xKqTzWbNpLmR", "api_token: 12345",
+                     "access_token: QWERTYUIOPASDFGHJKLZXCVBNM"):
+            self.assertEqual(found(text), ["credential"], text)
+        self.assertEqual(found("%hunters", "password"), ["secret-key"])
+
+    def test_a_pin_named_beside_or_above_its_value(self):
+        self.assertEqual(rules(scan({"name": "pin", "value": "48215"})[1]), [("value", "secret-key")])
+        self.assertEqual(rules(scan({"pin": {"value": 48215}})[1]), [("pin.value", "secret-key")])
+        self.assertEqual(rules(scan({"name": "pin", "value": 4})[1]), [])
+
+    def test_a_token_that_is_a_key_is_not_printed(self):
+        self.assertNotIn("k9x2b7q4", json.dumps(scan({"tokens": {"k9x2b7q4": {"user": "a"}}})[1]))
+
     def test_an_object_of_credentials(self):
+        self.assertEqual(rules(scan({"passwords": {"guest": 48215}})[1]), [("passwords.guest", "secret-key")])
+        self.assertEqual(rules(scan({"credentials": {"type": "oauth2", "ttl": 86400}})[1]), [])
         self.assertEqual(rules(scan({"passwords": {"guest": "abc"}})[1]), [("passwords.guest", "secret-key")])
         self.assertEqual(rules(scan({"cookie": {"sid": "abc"}})[1]), [("cookie.sid", "secret-key")])
         self.assertEqual(rules(scan({"credentials": {"key": "abc", "ok": True}})[1]), [("credentials.key", "secret-key")])
 
     def test_a_log_with_json_or_xml_in_it(self):
-        for text in (r'recv {\"password\":\"hunter2\"}', '12:00 {"m":"' + MAIL.replace("@", r"\u0040") + '"}',
+        for text in (r"\x22password\x22:\x22hunter2\x22", r'recv {\"password\":\"hunter2\"}', '12:00 {"m":"' + MAIL.replace("@", r"\u0040") + '"}',
                      "<password><![CDATA[hunter2]]></password>", '<setting id="password">hunter2</setting>',
                      '<param value="hunter2" name="password"/>', "user[password]=hunter2", "Authorization: Bearer abcdefghijk"):
             with self.subTest(text=text):
@@ -285,6 +306,26 @@ class KeyAndNameTests(unittest.TestCase):
         self.assertIn("unreadable", out.getvalue())
         self.assertIn("b.json:password", out.getvalue())
         self.assertNotIn(BARE_MAC, out.getvalue())
+
+    def test_a_folder_that_cannot_be_read_is_said(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out:
+            (Path(tmp) / "lock").mkdir()
+            (Path(tmp) / "a.json").write_text("{}")
+            (Path(tmp) / "lock").chmod(0)
+            try:
+                if os.access(Path(tmp) / "lock", os.R_OK):
+                    self.skipTest("this user can read everything")
+                self.assertEqual(sc.main([tmp]), 1)
+            finally:
+                (Path(tmp) / "lock").chmod(0o700)
+        self.assertIn("unreadable", out.getvalue())
+
+    def test_a_link_keeps_its_name_on_a_path_that_goes_up(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            (Path(tmp) / "caps").mkdir()
+            (Path(tmp) / "a.json").write_text("{}")
+            (Path(tmp) / "caps" / f"dump-{BARE_MAC}.json").symlink_to(Path(tmp) / "a.json")
+            self.assertEqual(sc.main([os.path.relpath(Path(tmp) / "caps", Path.cwd())]), 1)
 
     def test_a_key_cannot_add_a_line_or_break_the_output(self):
         with tempfile.TemporaryDirectory() as tmp:
