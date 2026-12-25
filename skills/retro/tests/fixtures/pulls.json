@@ -9,15 +9,22 @@
     "html_url": "https://github.com/OWNER/REPO/pull/1",
     "head": {
       "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "ref": "branch-1"
+      "ref": "branch-1",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "base": {
-      "ref": "main"
+      "ref": "main",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "user": {
       "login": "someone",
       "type": "User"
-    }
+    },
+    "author_association": "OWNER"
   },
   {
     "number": 2,
@@ -29,15 +36,22 @@
     "html_url": "https://github.com/OWNER/REPO/pull/2",
     "head": {
       "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      "ref": "branch-2"
+      "ref": "branch-2",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "base": {
-      "ref": "main"
+      "ref": "main",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "user": {
       "login": "someone",
       "type": "User"
-    }
+    },
+    "author_association": "OWNER"
   },
   {
     "number": 3,
@@ -49,15 +63,22 @@
     "html_url": "https://github.com/OWNER/REPO/pull/3",
     "head": {
       "sha": "cccccccccccccccccccccccccccccccccccccccc",
-      "ref": "branch-3"
+      "ref": "branch-3",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "base": {
-      "ref": "main"
+      "ref": "main",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "user": {
       "login": "someone",
       "type": "User"
-    }
+    },
+    "author_association": "OWNER"
   },
   {
     "number": 4,
@@ -69,15 +90,22 @@
     "html_url": "https://github.com/OWNER/REPO/pull/4",
     "head": {
       "sha": "dddddddddddddddddddddddddddddddddddddddd",
-      "ref": "branch-4"
+      "ref": "branch-4",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "base": {
-      "ref": "branch-1"
+      "ref": "branch-1",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "user": {
       "login": "someone",
       "type": "User"
-    }
+    },
+    "author_association": "OWNER"
   },
   {
     "number": 5,
@@ -89,14 +117,21 @@
     "html_url": "https://github.com/OWNER/REPO/pull/5",
     "head": {
       "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "ref": "dependabot/pip/python-group"
+      "ref": "dependabot/pip/python-group",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "base": {
-      "ref": "main"
+      "ref": "main",
+      "repo": {
+        "full_name": "OWNER/REPO"
+      }
     },
     "user": {
       "login": "dependabot[bot]",
       "type": "Bot"
-    }
+    },
+    "author_association": "NONE"
   }
 ]
