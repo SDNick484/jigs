@@ -108,9 +108,9 @@ class Tree:
         self.root, self.ref = root, ref
 
     def files(self) -> list[str]:
-        out = (git(self.root, "ls-tree", "-r", "--name-only", self.ref) if self.ref
-               else git(self.root, "ls-files"))
-        return sorted(p for p in (out or "").splitlines() if not set(p.split("/")[:-1]) & SKIP_DIRS)
+        out = (git(self.root, "ls-tree", "-r", "-z", "--name-only", self.ref) if self.ref
+               else git(self.root, "ls-files", "-z"))  # without -z a name that is not ASCII comes in quotes
+        return sorted(p for p in (out or "").split("\0") if p and not set(p.split("/")[:-1]) & SKIP_DIRS)
 
     def read(self, path: str) -> str | None:
         if self.ref:

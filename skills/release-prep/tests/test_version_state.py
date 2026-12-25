@@ -5,7 +5,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -370,15 +372,24 @@ class Origin(Base):
 
     def test_a_commit_message_that_is_not_utf8_is_read_and_printable(self):
         released(self.repo)
-        (self.root / "msg").write_bytes(b"Fix \xff thing\n")
-        (self.repo / "n.txt").write_text("1")
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-F", str(self.root / "msg"))
+        # `git commit` repairs such a message; a commit written as an object keeps it.
+        commit(self.repo, {"n.txt": "1"}, "Fix PLACE thing")
+        in_repo = ["git", "-C", str(self.repo)]
+        raw = subprocess.run([*in_repo, "cat-file", "commit", "HEAD"], check=True, capture_output=True).stdout
+        made = subprocess.run([*in_repo, "hash-object", "-t", "commit", "-w", "--stdin"], check=True,
+                              capture_output=True, input=raw.replace(b"PLACE", b"\xff")).stdout.decode().strip()
+        git(self.repo, "update-ref", "HEAD", made)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = version_state.main([str(self.repo), "--no-ci"])
         self.assertIn("Fix ? thing", out.getvalue())
         self.assertEqual(code, 0)
+
+    def test_a_version_in_a_directory_whose_name_is_not_ascii_is_found(self):
+        released(self.repo)
+        commit(self.repo, {"paqu\u00e9/pyproject.toml": '[project]\nname = "other"\nversion = "3.0.0"\n'})
+        for ref in (None, "main"):
+            self.assertEqual(state(self.repo, ref=ref)["state"], "BLOCKED")
 
     @unittest.skipUnless(sys.platform == "linux", "needs a byte-string file name")
     def test_a_default_branch_that_is_not_utf8_is_still_read(self):
