@@ -31,8 +31,9 @@ its `.worktrees/`.
 
 What it is not: a sandbox. It reads the command as text: quotes, comments, line ends, loops,
 subshells and `$(...)`, `cd DIR`, `git -C DIR`, `bash -c '...'`, and wrappers such as `timeout`. It
-misses what is not in the text (a name held in a variable, a command built by `xargs`, a git alias,
-a script that calls git itself). It stops the honest mistake, which is the one that has happened. A force
+misses what it cannot work out from that (a name or folder held in a variable, a command built by
+`xargs` or piped to a shell by anything but `cat` and `echo`, a git alias, a script that calls git
+itself). It stops the honest mistake, which is the one that has happened. A force
 push is not refused: restacking needs one on the run's own branches, and whose branch it is
 cannot be read from the command. When the guard itself fails, the call is allowed: a broken
 guard must not stop work.
@@ -92,7 +93,7 @@ INSTEAD = (
 WRAPPERS: dict[str, set[str]] = {
     "builtin": set(), "command": set(), "nohup": set(), "setsid": set(), "unbuffer": set(),
     "exec": {"-a"},
-    "env": {"-u", "--unset", "-C", "--chdir"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
     "time": {"-f", "--format", "-o", "--output"},
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
     "nice": {"-n", "--adjustment"},
@@ -100,6 +101,7 @@ WRAPPERS: dict[str, set[str]] = {
     "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
     "caffeinate": {"-t", "-w"},
     "doas": {"-u", "-C"},
+    "flock": {"-w", "--timeout", "--wait", "-E", "--conflict-exit-code"},
     "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from",
              "-D", "--chdir", "-R", "--chroot", "-T", "--command-timeout", "-U", "--other-user"},
 }
@@ -145,7 +147,23 @@ def default_branch(cwd: str, slug: str | None = None) -> str | None:
     return run(["gh", "api", f"repos/{slug}", "-q", ".default_branch"], cwd, timeout=10) or None
 
 
+class Folder(str):
+    """Where a command runs, and what the commands before it on the same line did there."""
+
+    known = True  # False: `cd "$DIR"`. The text is the last folder that was known.
+    branch: str | None = None  # a branch this line has switched to
+    tags: set[str]  # the tags this line makes
+
+    def __new__(cls, path: str) -> Folder:
+        new = super().__new__(cls, path)
+        new.tags = getattr(path, "tags", set())
+        return new
+
+
 def current_branch(cwd: str) -> str | None:
+    """None too when it cannot be told which folder that is: then no rule about it applies."""
+    if isinstance(cwd, Folder) and (not cwd.known or cwd.branch):
+        return cwd.branch
     return run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd) or None
 
 
@@ -165,6 +183,16 @@ class Command:
     def __init__(self, words: list[str] | None = None) -> None:
         self.words: list[str] = words or []
         self.heredocs: list[str] = []
+        self.source: Command | None = None  # the command whose output is piped into this one
+
+    def given(self) -> str:
+        """The text on its input, as far as it is written in the command line."""
+        if self.heredocs or not self.source or not self.source.words:
+            return "\n".join(self.heredocs)
+        prog, *args = self.source.words
+        if prog == "cat" and not [a for a in args if a != "-"]:
+            return self.source.given()
+        return " ".join(a for a in args if a not in ("-e", "-n")) if prog in ("echo", "printf") else ""
 
 
 OPEN_SUB, CLOSE_SUB = "(", ")"  # a subshell or a substitution starts, and ends
@@ -178,7 +206,9 @@ class Shell:
     def __init__(self, text: str) -> None:
         self.text, self.pos = text, 0
         self.events: list[Command | str] = []
-        self.pending: list[tuple[Command, str, bool]] = []  # here-documents whose text is still to come
+        self.pending: list[tuple[Command, str, bool, bool]] = []  # here-documents still to come
+        self.nesting = 0  # how many `$( )` we are in
+        self.unclosed = False  # a `((` was not closed: looking again for each one takes too long
 
     def at(self, what: str) -> bool:
         return self.text.startswith(what, self.pos)
@@ -194,6 +224,8 @@ class Shell:
     def read(self, nested: bool = False) -> list[Command | str]:
         """Up to the end of the text, or to the `)` that closes the substitution it was called for."""
         now, depth = Command(), 0
+        cases: list[int] = []  # the depth of each `case` we are in: its patterns end in a `)` of their own
+        self.nesting += nested
 
         def finish() -> None:
             nonlocal now
@@ -217,8 +249,13 @@ class Shell:
             elif c in "<>" and not self.at("<(") and not self.at(">(") or self.at("&>"):
                 self.redirect(now)
             elif c in ";&|":
+                before = now
                 finish()
-                self.pos += 1
+                if c == "|" and not self.at("||"):
+                    now.source = before
+                self.pos += 2 if self.at("||") or self.at("|&") else 1
+            elif self.at("((") and all(w in RESERVED or w == "for" for w in now.words) and self.arithmetic(2):
+                pass
             elif c == "(":
                 finish()
                 self.events.append(OPEN_SUB)
@@ -227,16 +264,25 @@ class Shell:
             elif c == ")":
                 finish()
                 self.pos += 1
-                if depth:
+                if cases and cases[-1] == depth:
+                    pass
+                elif depth:
                     self.events.append(CLOSE_SUB)
                     depth -= 1
                 elif nested:
+                    self.nesting -= 1
                     return self.events
             else:
                 word = self.word()
                 # `2>file`: the number belongs to the redirection.
-                if not (word.isdigit() and self.pos < len(self.text) and self.text[self.pos] in "<>"):
-                    now.words.append(word)
+                if word.isdigit() and self.pos < len(self.text) and self.text[self.pos] in "<>":
+                    continue
+                if word in ("case", "esac") and all(w in RESERVED for w in now.words):
+                    if word == "case":
+                        cases.append(depth)
+                    elif cases:
+                        cases.pop()
+                now.words.append(word)
         if nested:
             raise ValueError("no closing )")
         finish()
@@ -247,25 +293,46 @@ class Shell:
         self.pos += len(op)
         while self.pos < len(self.text) and self.text[self.pos] in " \t":
             self.pos += 1
+        start = self.pos
         target = self.word()
         if op in ("<<", "<<-"):
-            self.pending.append((now, target, op == "<<-"))
+            quoted = bool(re.search(r"['\"\\]", self.text[start:self.pos]))
+            self.pending.append((now, target, op == "<<-", quoted))
         elif op == "<<<":
             now.heredocs.append(target)
 
     def bodies(self) -> None:
         """The here-documents announced on the line that just ended."""
         pending, self.pending = self.pending, []
-        for command, delimiter, tabs in pending:
+        for command, delimiter, tabs, quoted in pending:
             lines = []
             while self.pos < len(self.text):
                 end = self.text.find("\n", self.pos)
                 line = self.text[self.pos:] if end < 0 else self.text[self.pos:end]
+                bare = line.lstrip("\t") if tabs else line
+                if self.nesting and bare.startswith(delimiter + ")"):  # bash takes `EOF)` for the end
+                    self.pos += len(line) - len(bare) + len(delimiter)
+                    break
                 self.pos = len(self.text) if end < 0 else end + 1
-                if (line.lstrip("\t") if tabs else line) == delimiter:
+                if bare == delimiter:
                     break
                 lines.append(line)
-            command.heredocs.append("\n".join(lines))
+            body = "\n".join(lines)
+            command.heredocs.append(body)
+            if not quoted and ("$(" in body or "`" in body):
+                self.events += Shell(body).substitutions()
+
+    def substitutions(self) -> list[Command | str]:
+        """The commands in the `$( )` and backquotes of a text that is not a command itself."""
+        try:
+            while self.pos < len(self.text):
+                if self.text[self.pos] in "$`":
+                    self.expansion()
+                else:
+                    self.pos += 2 if self.text[self.pos] == "\\" else 1
+        except ValueError:
+            return []
+        return self.events
 
     def word(self) -> str:
         out: list[str] = []
@@ -324,17 +391,18 @@ class Shell:
                 self.pos += 1
         raise ValueError("no closing quote")
 
-    def arithmetic(self) -> bool:
-        """Pass over a `$(( ))`. False, and nothing passed over, when it is a `$( )` that starts
-        with a subshell: its last two brackets do not touch."""
+    def arithmetic(self, opening: int) -> bool:
+        """Pass over a `$(( ))` or a `(( ))`. False, and nothing passed over, when it is a `$( )` or a
+        subshell that starts with a subshell: its last two brackets do not touch."""
         depth = 2
-        for i in range(self.pos + 3, len(self.text)):
+        for i in range(self.pos + opening, len(self.text) if not self.unclosed else 0):
             depth += {"(": 1, ")": -1}.get(self.text[i], 0)
             if depth == 0:
                 if self.text[i - 1] != ")":
                     return False
                 self.pos = i + 1
                 return True
+        self.unclosed = True
         return False
 
     def expansion(self) -> str:
@@ -344,7 +412,7 @@ class Shell:
             self.pos += 1
             inner = Shell(self.escaped("`"))
             self.events += [OPEN_SUB, *inner.read(), CLOSE_SUB]
-        elif self.at("$((") and self.arithmetic():
+        elif self.at("$((") and self.arithmetic(3):
             pass
         elif self.at("$(") or self.at("<(") or self.at(">("):
             self.pos += 2
@@ -352,7 +420,15 @@ class Shell:
             self.read(nested=True)
             self.events.append(CLOSE_SUB)
         elif self.at("${"):
-            self.upto("}")
+            self.pos += 2
+            while not self.at("}"):
+                if self.pos >= len(self.text):
+                    raise ValueError("no closing }")
+                if self.text[self.pos] in "$`":
+                    self.expansion()
+                else:
+                    self.pos += 2 if self.text[self.pos] == "\\" else 1
+            self.pos += 1
         else:
             self.pos += 1
         return self.text[start:self.pos]
@@ -366,10 +442,20 @@ def read_commands(text: str) -> list[Command | str]:
         return [Command(line.split()) for line in lines if line and not line.startswith("#")]
 
 
-def resolve(cwd: str, target: str) -> str:
-    if "$" in target or "`" in target:  # not knowable from the text: stay where we were
-        return cwd
-    return os.path.normpath(os.path.join(cwd, os.path.expanduser(target)))
+def resolve(cwd: str, target: str) -> Folder:
+    if "$" in target or "`" in target:  # not knowable from the text
+        there = Folder(cwd)
+        there.known = False
+        return there
+    target = os.path.expanduser(target)
+    there = Folder(cwd)
+    if not os.path.isabs(target):
+        there = Folder(os.path.normpath(os.path.join(cwd, target)))
+        there.tags, there.known = getattr(cwd, "tags", set()), getattr(cwd, "known", True)
+    else:
+        there = Folder(os.path.normpath(target))
+        there.tags = getattr(cwd, "tags", set())
+    return there
 
 
 def options(args: list[str], valued: set[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -388,9 +474,19 @@ def options(args: list[str], valued: set[str]) -> tuple[dict[str, list[str]], li
         elif arg in valued and i + 1 < len(args):
             opts.setdefault(arg, []).append(args[i + 1])
             i += 1
-        elif arg.startswith("-") and not arg.startswith("--") and arg[:2] in valued and len(arg) > 2:
-            opts.setdefault(arg[:2], []).append(arg[2:])  # -XPOST, -Bmain
-        elif arg.startswith("-") and len(arg) > 1:
+        elif re.match(r"-[^-]", arg):  # -f, -XPOST, -fB main
+            for k, letter in enumerate(arg[1:], 1):
+                name, value = f"-{letter}", arg[k + 1:]
+                if name not in valued:
+                    opts.setdefault(name, [])
+                    continue
+                if value:
+                    opts.setdefault(name, []).append(value)
+                elif i + 1 < len(args):
+                    opts.setdefault(name, []).append(args[i + 1])
+                    i += 1
+                break
+        elif arg.startswith("--") and len(arg) > 2:
             opts.setdefault(arg, [])
         else:
             rest.append(arg)
@@ -449,7 +545,9 @@ ON_DEFAULT = (
     "jigs guard: this {what} '{branch}', the default branch. A queue run reaches the default branch"
     " through a pull request, never by a direct write."
 )
-API_REPO = r"(?:repos/([^/]+/[^/]+)|repositories/\d+)"
+# "repos/$REPO/pulls": owner and name can be in one variable.
+API_REPO = (r"(?:repos/(\$\{?\w+\}?(?=/(?:pulls|releases|git|contents|merges|merge-upstream|branches)\b)|[^/]+/[^/]+)"
+            r"|repositories/\d+)")
 # GraphQL mutations that do what the rules refuse, and which refusal each one gets.
 MUTATIONS = (
     (re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b"), MERGE),
@@ -480,6 +578,8 @@ def gh_words(args: list[str]) -> tuple[str, str, list[str]]:
 
 def gh_rule(args: list[str], cwd: str) -> Verdict | None:
     group, verb, args = gh_words(args)
+    if "--help" in args:
+        return None
     if (group, verb) == ("pr", "create"):
         if in_run(cwd):
             return "deny", OPEN + IN_RUN
@@ -508,7 +608,8 @@ def api_rule(args: list[str], cwd: str) -> Verdict | None:
     if method == "GET":
         return None
     if endpoint in ("graphql", "api/graphql"):
-        said = next((reason for pattern, reason in MUTATIONS if pattern.search(fields.get("query", ""))), None)
+        query = fields.get("query", "") if re.search(r"\bmutation\b", fields.get("query", "")) else ""
+        said = next((reason for pattern, reason in MUTATIONS if pattern.search(query)), None)
         return ("deny", said + IN_RUN) if said and in_run(cwd) else None
     found = re.fullmatch(API_REPO + r"/(.+)", endpoint)
     if not found:
@@ -519,8 +620,12 @@ def api_rule(args: list[str], cwd: str) -> Verdict | None:
         return ("deny", OPEN + IN_RUN) if in_run(cwd) else base_verdict(fields.get("base"), slug, cwd)
     if re.fullmatch(r"pulls/[^/]+", path) and method == "PATCH":
         return base_verdict(fields.get("base"), slug, cwd, moving=True)
+    if not in_run(cwd):
+        return None
+    if "--input" in opts and path != "releases" and not path.endswith("/merge"):
+        fields = {"branch": "$", "base": "$", "ref": "$", **fields}  # they are in a file, unread
     reason = api_write(method, path, fields, slug, cwd)
-    return ("deny", reason + IN_RUN) if reason and in_run(cwd) else None
+    return ("deny", reason + IN_RUN) if reason else None
 
 
 def api_write(method: str, path: str, fields: dict[str, str], slug: str | None, cwd: str) -> str | None:
@@ -532,16 +637,17 @@ def api_write(method: str, path: str, fields: dict[str, str], slug: str | None, 
 
     if re.fullmatch(r"pulls/[^/]+/merge", path):
         return MERGE
-    if re.match(r"releases(/|$)", path) and not re.search(r"/reactions(/|$)|/generate-notes$", path) or path == "git/tags":
+    if path == "releases" or re.fullmatch(r"releases/\d+", path) and fields.get("draft") == "false":
         return TAG
     branch = None
     if path == "merges":
-        if not fields.get("base") or is_the_default(fields["base"]):
-            return MERGE
+        return MERGE if is_the_default(fields.get("base", "")) else None
     elif path == "merge-upstream":
         branch = fields.get("branch")
     elif path.startswith("contents/"):
-        branch = fields.get("branch") or default_branch(cwd, slug) or "main"
+        if not fields.get("branch"):
+            return ON_DEFAULT.format(what="writes a file to", branch="no branch it names")
+        branch = fields["branch"]
     elif path == "git/refs" or path.startswith("git/refs/"):
         ref = (fields.get("ref", "") if path == "git/refs" else path.removeprefix("git/")).removeprefix("refs/")
         if ref.startswith("tags/"):
@@ -549,7 +655,7 @@ def api_write(method: str, path: str, fields: dict[str, str], slug: str | None, 
         branch = ref.removeprefix("heads/")
     elif renamed := re.fullmatch(r"branches/(.+)/rename", path):
         branch = renamed.group(1)
-    if branch and is_the_default(branch):
+    if branch and "$" not in branch and is_the_default(branch):
         return ON_DEFAULT.format(what="writes to", branch=branch)
     return None
 
@@ -589,7 +695,7 @@ def skips_hooks(sub: str, rest: list[str]) -> bool:
 
 def sets_hooks_path(rest: list[str]) -> bool:
     """`git config` writing core.hooksPath (reading it is fine)."""
-    plain = [a for a in rest if not a.startswith("-")]
+    _, plain = options(rest, {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"})
     verb = plain[0] if plain and plain[0] in ("set", "unset", "get") else None
     names = plain[1:] if verb else plain
     if not names or names[0].lower() != "core.hookspath" or verb == "get":
@@ -597,8 +703,9 @@ def sets_hooks_path(rest: list[str]) -> bool:
     return verb is not None or len(names) > 1 or any(a.startswith("--unset") for a in rest)
 
 
-# A refspec written as the branch that is checked out, whatever it is.
-CURRENT = re.compile(r"--show-current|--abbrev-ref|symbolic-ref")
+# What the text does not give the value of; and the branch that is checked out here, whatever it is.
+EXPANSION = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)|\$\{[^}]*\}|`[^`]*`|\$\w+")
+CURRENT = re.compile(r"(?:\$\(|`)git (?:branch --show-current|rev-parse --abbrev-ref HEAD|symbolic-ref (?:-q |--short )*HEAD)\s*[)`]")
 
 
 def push_rule(rest: list[str], cwd: str) -> Verdict | None:
@@ -614,10 +721,10 @@ def push_rule(rest: list[str], cwd: str) -> Verdict | None:
         spec = spec.lstrip("+")
         if spec.startswith("^"):  # leaves refs out
             continue
-        src, colon, dst = spec.partition(":")
-        if CURRENT.search(spec):
+        if CURRENT.fullmatch(spec):
             targets.append("HEAD")
             continue
+        src, _, dst = EXPANSION.sub("$", spec).partition(":")
         name = dst or src
         if not name:  # ":" pushes every branch both sides have
             everything = True
@@ -625,8 +732,14 @@ def push_rule(rest: list[str], cwd: str) -> Verdict | None:
         short = name.removeprefix("refs/")
         if short.startswith("tags/"):
             return "deny", TAG + IN_RUN
-        if "*" in short and not short.startswith("heads/"):
-            everything = True
+        if spec in getattr(cwd, "tags", ()):  # made on this line
+            return "deny", TAG + IN_RUN
+        if "$" in name:
+            continue
+        if "*" in name:
+            full = name if name.startswith("refs/") else f"refs/{name}" if name.startswith("heads/") else f"refs/heads/{name}"
+            default = default_branch(cwd) or "main"
+            targets += [default] if fnmatchcase(f"refs/heads/{default}", full) else []
             continue
         if (name == short and not short.startswith("heads/") and name not in ("HEAD", "@")
                 and run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{name}"], cwd)
@@ -636,8 +749,6 @@ def push_rule(rest: list[str], cwd: str) -> Verdict | None:
     if not specs and not everything:
         targets = ["HEAD"]
     branches = [current_branch(cwd) if t in ("HEAD", "@") else t for t in targets]
-    default = default_branch(cwd) if any(b and "*" in b for b in branches) else None
-    branches = [(default or "main") if b and "*" in b and fnmatchcase(default or "main", b) else b for b in branches]
     hit = next((b for b in branches if is_default(b, cwd)), None)
     if hit or everything:
         return "deny", (
@@ -646,6 +757,28 @@ def push_rule(rest: list[str], cwd: str) -> Verdict | None:
             " pull request, never by a push." + IN_RUN
         )
     return None
+
+
+TAG_VALUED = {"-m", "--message", "-F", "--file", "-u", "--local-user", "--cleanup", "--trailer"}
+
+
+def note(sub: str, rest: list[str], cwd: Folder) -> None:
+    """Remember what this command changes for the ones after it: a tag it makes, a branch it
+    switches to."""
+    if sub == "tag":
+        opts, plain = options(rest, TAG_VALUED)
+        if plain and not opts.keys() & {"-l", "--list", "-d", "--delete", "-v", "--verify", "-n", "--contains", "--points-at"}:
+            cwd.tags.add(plain[0])
+        return
+    opts, plain = options(rest, {"-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"})
+    made = first(opts, "-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan")
+    if made:
+        cwd.branch = made
+    elif plain and "--" not in rest and "--detach" not in opts and len(plain) == 1:
+        if plain[0] == "-":
+            cwd.known, cwd.branch = False, None
+        elif sub == "switch" or run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{plain[0]}"], cwd):
+            cwd.branch = plain[0]
 
 
 def git_rule(args: list[str], cwd: str) -> Verdict | None:
@@ -667,6 +800,9 @@ def git_rule(args: list[str], cwd: str) -> Verdict | None:
     if i >= len(args):
         return None
     sub, rest = args[i], args[i + 1:]
+    if sub in ("tag", "switch", "checkout") and isinstance(cwd, Folder) and not hooks:
+        note(sub, rest, cwd)
+        return None
     watched = hooks or sub in ("commit", "push", "config", "merge", "pull", "am", "cherry-pick", "rebase", "revert")
     if not watched or not in_run(cwd):
         return None
@@ -706,19 +842,22 @@ def program(words: list[str], cwd: str) -> tuple[list[str], str]:
                 if arg in valued and i < len(words):
                     value = words[i]
                     i += 1
+                if value and name == "env" and arg.startswith(("-S", "--split-string")):
+                    words, i = value.split() + words[i:], 0
+                    break
                 if value and (arg.startswith("--chdir") or name == "env" and arg == "-C"):
                     cwd = resolve(cwd, value)
-            if name == "timeout":
-                i += 1  # how long
+            if name in ("timeout", "flock") and i:
+                i += 1  # how long, or which file
             words = words[i:]
         else:
             break
     return words, cwd
 
 
-def shell_text(args: list[str], heredocs: list[str]) -> str | None:
+def shell_text(args: list[str], given: str) -> str | None:
     """The commands a shell is given: after -c (also in -lc, -euxc), or on its input."""
-    has_c, i = False, 0
+    has_c, has_s, i = False, False, 0
     while i < len(args) and args[i][:1] in ("-", "+") and len(args[i]) > 1:
         arg = args[i]
         if arg == "--":
@@ -728,19 +867,20 @@ def shell_text(args: list[str], heredocs: list[str]) -> str | None:
             i += 1
         elif not arg.startswith("--"):
             has_c = has_c or (arg[0] == "-" and "c" in arg)
+            has_s = has_s or (arg[0] == "-" and "s" in arg)
             i += len(re.findall("[oO]", arg))  # -o pipefail
         i += 1
     if has_c:
         return args[i] if i < len(args) else None
-    return "\n".join(heredocs) if heredocs and i >= len(args) else None
+    return given if has_s or i >= len(args) else None
 
 
 class Place(NamedTuple):
     """Where the shell is, and where `cd -` and `popd` go back to."""
 
-    cwd: str
-    last: str | None = None
-    stack: tuple[str, ...] = ()
+    cwd: Folder
+    last: Folder | None = None
+    stack: tuple[Folder, ...] = ()
 
     def move(self, prog: str, args: list[str]) -> Place:
         args = [a for a in args if a == "-" or not re.match(r"[-+]", a)]
@@ -748,7 +888,7 @@ class Place(NamedTuple):
             return Place(self.stack[-1], self.cwd, self.stack[:-1]) if self.stack else self
         if not args:
             if prog == "cd":
-                return Place(os.path.expanduser("~"), self.cwd, self.stack)
+                return Place(resolve(self.cwd, "~"), self.cwd, self.stack)
             if not self.stack:
                 return self
             return Place(self.stack[-1], self.cwd, (*self.stack[:-1], self.cwd))  # pushd swaps the two
@@ -758,7 +898,8 @@ class Place(NamedTuple):
 
 def check(command: str, cwd: str, depth: int = 0) -> Verdict | None:
     """The first rule a command line breaks, or None."""
-    here = Place(cwd)
+    here = Place(cwd if isinstance(cwd, Folder) else Folder(cwd))
+    asked: Verdict | None = None
     outer: list[Place] = []
     for event in read_commands(command):
         if event == OPEN_SUB:
@@ -777,17 +918,19 @@ def check(command: str, cwd: str, depth: int = 0) -> Verdict | None:
             return "deny", PRESENT.format(path=Path(__file__).resolve())
         if prog in ("cd", "pushd", "popd"):
             here = here.move(prog, seg[1:])
-        elif prog in SHELLS or prog == "eval":
-            text = " ".join(seg[1:]) if prog == "eval" else shell_text(seg[1:], event.heredocs)
+        elif prog in SHELLS or prog in ("eval", "trap"):
+            text = (" ".join(seg[1:]) if prog == "eval" else " ".join(seg[1:2]) if prog == "trap"
+                    else shell_text(seg[1:], event.given()))
             if text and depth < 5:
                 verdict = check(text, where, depth + 1)
         elif prog == "git":
             verdict = git_rule(seg[1:], where)
         elif prog == "gh":
             verdict = gh_rule(seg[1:], where)
-        if verdict:
+        if verdict and verdict[0] == "deny":
             return verdict
-    return None
+        asked = asked or verdict  # a yes to a question is not a yes to what comes after it
+    return asked
 
 
 def main() -> int:

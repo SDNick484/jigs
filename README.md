@@ -46,7 +46,7 @@ the command instead. It needs `python3` on the `PATH`.
 | During a queue run | Merging one by hand (`merge_pr.py` does it) | Refused |
 | During a queue run | `--no-verify`, or a changed `core.hooksPath` | Refused |
 | During a queue run | A commit on the default branch, or a push to it | Refused |
-| During a queue run | Pushing a tag, or `gh release create` | Refused |
+| During a queue run | Pushing a tag, creating a release, or publishing a draft of one | Refused |
 | During a queue run | The same through `gh api`: a merge, a write to the default branch, a tag, or a release | Refused |
 
 A run is recognised by what it leaves on disk: a `.queue/` folder in the checkout, or in a worktree
@@ -55,8 +55,8 @@ one; `cleanup_merged.py` removes them. The first two rows hold in every reposito
 a run, because a pull request opened against another pull request's branch merges into that branch
 and stops there; the question says to use the default branch instead, and moving a base to the
 default branch is never asked about. The guard reads the command as text. It is not a sandbox: it
-stops the honest mistake, and misses what is not in the text (a branch name held in a variable, a
-command built by `xargs`, a git alias, or a script that calls git itself). To turn it off, start Claude Code with `JIGS_GUARD=off` in the environment.
+stops the honest mistake, and misses what it cannot work out from that (such as a branch name held
+in a variable, a command built by `xargs`, a git alias, or a script that calls git itself). To turn it off, start Claude Code with `JIGS_GUARD=off` in the environment.
 
 #### Which install carries the guard
 

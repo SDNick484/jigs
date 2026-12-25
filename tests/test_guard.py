@@ -425,11 +425,81 @@ class Reading(Case):
             with self.subTest(command=command):
                 self.assertAllowed(command, self.tree)
 
+    def test_what_the_text_does_not_say_is_let_through(self) -> None:
+        for command in (
+            'git push origin "claude/${d##*/}"', 'git push origin "${b%%/*}"', "git push origin 'refs/notes/*'",
+            "git push --force-with-lease origin $(git branch --list 'claude/*')",
+            "git push origin \"$(git for-each-ref --format='%(refname:short)' 'refs/heads/claude/*')\"",
+            'git push origin "$(git rev-parse --abbrev-ref HEAD):claude/y"',
+            'git -C "$WT" push -u origin "$(git -C "$WT" branch --show-current)"',
+            "for w in .worktrees/*; do git -C $w push -u origin HEAD; done", 'cd "$WT" && git commit -m y',
+            'for w in .worktrees/*; do (cd "$w" && git push); done', 'cd "$WT/sub" && cd x && git commit -m y',
+            "gh api graphql -f query='query { repository(owner:\"o\",name:\"r\") { ref(qualifiedName:\"refs/tags/v1\") { id } } }'",
+            "gh api -X PUT repos/owner/repo/contents/a.md --input body.json", "gh api repos/owner/repo/merges --input b.json",
+            "gh api -X DELETE repos/owner/repo/releases/assets/3", "gh api -X PATCH repos/owner/repo/releases/7 -f body=x",
+            "gh pr create --help", "gh pr merge --help",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command, self.clone)
+        for command in ('cd "$WT" && git push origin main', 'git -C "$WT" commit --no-verify -m x',
+                        'git push origin "$(git branch --show-current):main"', "git push origin $x:refs/heads/main",
+                        'cd "$WT"; cd ' + str(self.clone) + "; git commit -m x"):
+            with self.subTest(command=command):
+                self.assertDenied(command, self.clone)
+
+    def test_a_case_pattern_does_not_end_a_subshell(self) -> None:
+        self.assertAllowed("(cd .worktrees/claude-app-first; case $x in a) ls;; (b) ls;; esac; git commit -m x)", self.clone)
+        self.assertDenied("(cd .worktrees/claude-app-first; case $x in a) ls;; esac); git commit -m x", self.clone)
+
+    def test_a_here_document_that_is_run(self) -> None:
+        bad = "git push origin main"
+        for command in (
+            f"cat <<EOF | bash\n{bad}\nEOF", f"bash -s -- a <<EOF\n{bad}\nEOF", f"cat <<EOF\n$({bad})\nEOF", f"echo '{bad}' | sh",
+            f"(( x = 1 << 4 ))\n{bad}", f"for ((i=0; i<3; i++)); do {bad}; done", f'echo "${{x:-$({bad})}}"',
+            f"env -S '{bad}'", f"flock /tmp/l {bad}", f"trap '{bad}' EXIT",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(command, self.tree, saying="default branch")
+        for command in (f'gh issue create --title t --body "$(cat <<EOF\n{bad}\nEOF)"', f"cat <<'EOF'\n$({bad})\nEOF",
+                        f"cat <<EOF | tee x\n{bad}\nEOF", f"echo '{bad}' | grep push"):
+            with self.subTest(command=command):
+                self.assertAllowed(command, self.tree)
+
+    def test_a_question_does_not_hide_a_refusal(self) -> None:
+        self.assertDenied("gh pr edit 5 --base other && git push origin main", self.tree, saying="default branch")
+        self.assertAsked("gh pr edit 5 --base other && git push", self.tree)
+
+    def test_a_tag_and_a_branch_of_the_same_line_are_known(self) -> None:
+        for command in ("git tag -a v2 -m x\ngit push origin v2", "git tag v2.0.0 && git push origin v2.0.0",
+                        'git tag "$V" && (git push origin "$V")'):
+            with self.subTest(command=command):
+                self.assertDenied(command, self.tree, saying="tag")
+        self.assertAllowed("git tag -l v2 && git push origin v2", self.tree)
+        self.assertAllowed("git checkout -b claude/y && git commit -m x", self.clone)
+        self.assertAllowed("git switch -c claude/y && git push -u origin HEAD", self.clone)
+        self.assertDenied("git switch main && git commit -m x", self.tree)
+        self.assertDenied("git checkout main && git merge claude/x && git push", self.tree)
+        self.assertDenied("git checkout README.md && git commit -m x", self.clone)
+
+    def test_combined_letters_and_a_repository_in_a_variable(self) -> None:
+        self.assertAsked("gh pr create -fB other", self.clone.parent)
+        self.assertDenied("gh api -iX PUT repos/owner/repo/pulls/5/merge", self.tree, saying="merge_pr.py")
+        self.assertDenied('gh api -X PUT "repos/$REPO/pulls/5/merge"', self.tree, saying="merge_pr.py")
+        self.assertDenied('gh api "repos/$REPO/releases" -f tag_name=v1', self.tree, saying="tag")
+        self.assertDenied("git config --file .git/config core.hooksPath /dev/null", self.tree, saying="hooks")
+
+    def test_an_api_call_outside_a_run_asks_github_nothing(self) -> None:
+        guard.default_branch.reset_mock()
+        self.assertAllowed("gh api -X PUT repos/o/r/contents/a -f content=x", self.clone.parent)
+        self.assertAllowed("gh api -X PATCH repos/o/r/git/refs/heads/b -f sha=x", self.clone.parent)
+        guard.default_branch.assert_not_called()
+
     def test_a_long_command_is_read_quickly(self) -> None:
         body = "\n".join(f"line {n} it's \"quoted\" (x)" for n in range(20000))
         started = time.monotonic()
         self.assertDenied(f"cat > x <<'EOF'\n{body}\nEOF\ngit push origin main", self.tree)
         self.assertIsNone(self.check("echo " + "$(" * 3000))
+        self.assertIsNone(self.check("echo " + "$((1 " * 24000))
         self.assertLess(time.monotonic() - started, 5)
 
 
