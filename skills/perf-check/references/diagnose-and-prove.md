@@ -69,7 +69,7 @@ def changed(route):
     route.fulfill(response=answer, body=body.replace("</head>", FIX, 1))
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch()
+    browser = pw.chromium.launch(chromium_sandbox=True)  # off by default; if it fails, don't launch without it
     for label in ("as it is", "changed"):
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, device_scale_factor=2)
         ctx.add_init_script(perf_check.OBSERVE)  # counts every shift, and stops anything but GET

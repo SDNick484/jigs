@@ -445,6 +445,22 @@ class WithoutABrowser(Bench):
         with mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"), "playwright.sync_api": fake}):
             self.check("browser is not installed")
 
+    def test_no_sandbox_is_the_reason_and_never_a_launch_without_it(self) -> None:
+        asked = []
+
+        def launch(*args, **kwargs):
+            asked.append(kwargs.get("chromium_sandbox"))
+            raise RuntimeError("BrowserType.launch: Target page, context or browser has been closed\nBrowser logs:\n\n"
+                               "Chromium sandboxing failed!\n====")
+
+        driver = types.SimpleNamespace(chromium=types.SimpleNamespace(launch=launch), stop=lambda: None)
+        fake = types.ModuleType("playwright.sync_api")
+        fake.Error, fake.TimeoutError = RuntimeError, TimeoutError
+        fake.sync_playwright = lambda: types.SimpleNamespace(start=lambda: driver)
+        with mock.patch.dict(sys.modules, {"playwright": types.ModuleType("playwright"), "playwright.sync_api": fake}):
+            self.check("Chromium's sandbox does not work here")
+        self.assertEqual(asked, [True])
+
     @unittest.skipUnless(importlib.util.find_spec("playwright"), "Playwright is not installed")
     def test_its_browser_missing_for_real(self) -> None:
         with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(self.dir / "empty")}):

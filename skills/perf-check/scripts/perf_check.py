@@ -401,8 +401,13 @@ def time_route(base: str, path: str, marker: str, opts: argparse.Namespace) -> d
 
 # ---- pages, with Playwright ----
 
+# How a launch without a usable sandbox ends: Playwright's words for it, and Chromium's own (the last one is for root).
+NO_SANDBOX = ("Chromium sandboxing failed", "No usable sandbox", "crbug.com/638180")
+
+
 class Browser:
-    """Playwright's Chromium, or in `why` the reason there is none: the package missing, or only its browser."""
+    """Playwright's Chromium, or in `why` the reason there is none: the package missing, only its browser, or the
+    sandbox that browser needs."""
 
     def __init__(self) -> None:
         self.why, self.chromium, self._driver = "", None, None
@@ -413,10 +418,14 @@ class Browser:
             return
         try:
             self._driver = sync_playwright().start()
-            self.chromium = self._driver.chromium.launch()
+            # Playwright leaves the sandbox off unless asked, and these pages load scripts from anywhere.
+            self.chromium = self._driver.chromium.launch(chromium_sandbox=True)
         except Exception as e:  # not only Playwright's own Error: its driver can fail to start in other ways
             self.why = ("Playwright is there, but its browser is not installed (playwright install chromium)"
-                        if "Executable doesn't exist" in str(e) else f"the browser did not start: {first_line(e)}")
+                        if "Executable doesn't exist" in str(e) else
+                        "Chromium's sandbox does not work here, and it is not started without it (on Linux it needs a user "
+                        "other than root, and unprivileged user namespaces)"
+                        if any(s in str(e) for s in NO_SANDBOX) else f"the browser did not start: {first_line(e)}")
 
     def close(self) -> None:
         for stop in (self.chromium and self.chromium.close, self._driver and self._driver.stop):
