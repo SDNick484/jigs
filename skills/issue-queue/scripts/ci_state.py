@@ -43,6 +43,7 @@ import sys
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 OK = {"success", "skipped", "neutral"}
 EXIT = {"GREEN": 0, "FAILED": 1, "PENDING": 2, "REQUEUE": 3, "NO_CI": 4, "NO_BRANCH": 5}
@@ -140,7 +141,8 @@ def resolve(api: Gh, repo: str, target: str) -> tuple[str, str | None]:
     """(label, head sha). The sha is None when ref:NAME is not there."""
     if target.startswith("ref:"):
         try:
-            return target, api(f"repos/{repo}/commits/{target[4:]}")["sha"]
+            # Quoted: in a URL, "main#x" would otherwise be read as "main".
+            return target, api(f"repos/{repo}/commits/{quote(target[4:], safe='/')}")["sha"]
         except subprocess.CalledProcessError as err:
             if not ref_is_absent(err):
                 raise
