@@ -227,6 +227,10 @@ class Catalog(unittest.TestCase):
             self.assertNotIn("evil", out)
             self.assertFalse([c for c in api.calls if "/comments" in c[-1]])
 
+    def test_a_duplicate_is_not_finished_work(self):
+        api = Edited({12: {"state": "closed", "state_reason": "duplicate"}})
+        self.assertIn("DUPLICATE  example/app#12", run("--catalog", "example/app", api=api)[1])
+
     def test_a_rejection_only_a_stranger_explained_has_no_reason(self):
         api = Edited({12: self.CLOSED}, comments=[author("NONE", "stranger", body="evil")])
         self.assertIn("no reason from anyone with push access", run("--catalog", "example/app", api=api)[1])

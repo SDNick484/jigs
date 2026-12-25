@@ -31,8 +31,9 @@ usually seconds of work, and worth grouping when there are many.
 A repository that cannot be read prints UNREADABLE with the reason and makes the exit code 5:
 a missing repository is not an empty one.
 
---catalog lists a repository's "Prompt:" issues, open and closed, under the same rule: OPEN, DONE or
-REJECTED (closed as not planned, with the last comment by someone with push access as the reason).
+--catalog lists a repository's "Prompt:" issues, open and closed, under the same rule: OPEN, DONE,
+DUPLICATE, or REJECTED (closed as not planned, with the last comment by someone with push access
+as the reason).
 
 Nothing is written to GitHub. Exit code: 0 every repository was read, 5 at least one was not,
 64 usage.
@@ -158,7 +159,7 @@ def read_repo(api: Api, repo: str, now: datetime) -> dict[str, list[dict[str, An
             skipped.append({**row, "reason": verdict})
             continue
         base = pr.get("base", {}).get("ref")
-        note = f"base is {base}, not {default}: merging it will not reach {default}" if base not in (None, default) else ""
+        note = f"base is {quoted(base)}, not {default}: merging it will not reach {default}" if base not in (None, default) else ""
         waiting.append({**row, "size": "desk", "note": note})
     for issue in listing(api, f"repos/{repo}/issues?state=open&per_page=100"):
         if "pull_request" in issue:
@@ -203,8 +204,8 @@ def read_catalog(api: Api, repo: str) -> list[dict[str, Any]]:
         if not authors.can_push(issue):
             rows.append({**row, "state": "NOT COUNTED"})
             continue
-        rejected = issue.get("state_reason") == "not_planned"
-        state = "OPEN" if issue["state"] == "open" else "REJECTED" if rejected else "DONE"
+        closed_as = {"not_planned": "REJECTED", "duplicate": "DUPLICATE"}
+        state = "OPEN" if issue["state"] == "open" else closed_as.get(issue.get("state_reason"), "DONE")
         row = {**row, "state": state, "title": issue["title"]}
         if state == "REJECTED":
             said = [c for c in listing(api, f"repos/{repo}/issues/{issue['number']}/comments?per_page=100")
