@@ -147,6 +147,7 @@ Wait for all the open PRs with one command, `python3 <skill-dir>/scripts/ci_stat
 - `GREEN`: done.
 - `REQUEUE`: a job was cancelled before any step ran (a runner queue problem, seen twice on 2026-11-12 on `wheel-smoke (macos-latest)`). Re-run it once with `--rerun-queued`. It is neither a pass nor a failure.
 - `FAILED` on a commit where the same check passed before, with no code change between: that is a finding, not a retry. A test that passes and then fails is telling you about a race or an ordering dependency. Read the failure, and either fix it or name it in the report; never re-run until green and move on.
+- `FAILED` with a line `(workflow run): waits for approval`: nothing ran, and there is no log. Approving it is the owner's; report it and go on with the rest.
 - `FAILED`: read the log, fix on the branch (or resume the worker with the failure log), run the gate, push, check again. After a fix on a stacked branch, the branches above it need restacking.
 
 ### 1g. Report once

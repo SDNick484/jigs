@@ -35,7 +35,7 @@ class FakeApi:
             return {}
         path = args[0]
         if path.endswith("/pulls/7"):
-            return {"head": {"sha": SHA}}
+            return {"head": {"sha": SHA, "repo": {"full_name": REPO}}}
         if "/commits/main" in path and "check-runs" not in path and "/status" not in path:
             return {"sha": SHA}
         if "/check-runs" in path:
@@ -177,6 +177,97 @@ class NoBranch(unittest.TestCase):
         out = io.StringIO()
         with self.assertRaises(subprocess.CalledProcessError), contextlib.redirect_stdout(out):
             ci_state.main([REPO, "7"], api=self.api_failing_with("gh: Not Found (HTTP 404)"))
+
+
+def workflow(conclusion: str, id_: int = 1, workflow_id: int = 1, event: str = "pull_request",
+             source: str = REPO) -> dict:
+    return {"id": id_, "workflow_id": workflow_id, "event": event, "name": "Tests", "status": "completed",
+            "repository": {"full_name": REPO}, "head_repository": {"full_name": source},
+            "conclusion": conclusion, "html_url": "https://ci.example.com/run"}
+
+
+class RunsWithoutJobs(unittest.TestCase):
+    """A workflow run that ends before it has a job leaves no check run."""
+
+    def test_waiting_for_approval_is_not_green_although_another_check_passed(self):
+        code, out = verdict(FakeApi(runs=[run("cla")], wf=[workflow("action_required")]))
+        self.assertEqual(code, 1)
+        self.assertIn("Tests (workflow run): waits for approval", out)
+
+    def test_a_workflow_that_did_not_start_is_not_green(self):
+        for conclusion in ("startup_failure", "failure", "timed_out"):
+            self.assertEqual(verdict(FakeApi(runs=[run("cla")], wf=[workflow(conclusion)]))[0], 1, conclusion)
+
+    def test_a_run_that_passed_was_skipped_or_was_replaced_changes_nothing(self):
+        for wf in ([workflow("success")], [workflow("skipped")],
+                   [workflow("cancelled", event="schedule")],
+                   [workflow("cancelled", event="push")],  # a deploy a newer commit replaced
+                   [workflow("cancelled"), workflow("success", id_=2, event="push")],
+                   [workflow("success", id_=2), workflow("startup_failure", id_=1)]):
+            self.assertEqual(verdict(FakeApi(runs=[run("test")], wf=wf))[0], 0)
+
+    def test_another_event_or_workflow_does_not_replace_it(self):
+        for other in (workflow("success", id_=2, event="pull_request_target"), workflow("success", id_=2, workflow_id=2)):
+            self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("action_required"), other]))[0], 1)
+
+    def test_a_strangers_comment_does_not_fail_the_default_branch(self):
+        for event in ("issue_comment", "issues"):
+            api = FakeApi(runs=[run("t")], wf=[workflow("action_required", event=event)])
+            self.assertEqual(verdict(api)[0], 0)
+
+    def test_a_pull_request_of_the_same_commit_from_elsewhere_does_not_replace_ours(self):
+        theirs = workflow("action_required", id_=2, source="stranger/repo")
+        self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("success"), theirs]))[0], 0)
+        self.assertEqual(verdict(FakeApi(runs=[run("t")], wf=[workflow("startup_failure"), {**theirs, "conclusion": "success"}]))[0], 1)
+        for fork in ("stranger/repo", ""):  # it is theirs, or the fork is gone
+            got = ci_state.evaluate(FakeApi(runs=[run("t")], wf=[theirs]), REPO, SHA, fork)
+            self.assertEqual((got[0], got[3]["needs_approval"]), ("FAILED", 1))
+
+    def test_a_run_cancelled_before_it_had_a_job_is_requeue_and_is_rerun(self):
+        api = FakeApi(runs=[run("lint")], wf=[workflow("cancelled", id_=9)])
+        code, out = verdict(api, "--rerun-queued")
+        self.assertEqual(code, 3)
+        self.assertIn("Tests (workflow run): cancelled before any job", out)
+        self.assertEqual(api.posts, [f"repos/{REPO}/actions/runs/9/rerun"])
+        with_a_job = {**run("t"), "html_url": "https://ci.example.com/actions/runs/9/job/3"}
+        self.assertEqual(verdict(FakeApi(runs=[with_a_job], wf=[workflow("cancelled", id_=9)]))[0], 0)
+
+    def test_a_job_cancelled_in_the_queue_is_still_requeue(self):
+        api = FakeApi(runs=[run("t", conclusion="cancelled", id_=9)], jobs={9: {"steps": []}}, wf=[workflow("cancelled")])
+        self.assertEqual(verdict(api)[0], 3)
+
+
+class ManyPages(unittest.TestCase):
+    """GitHub returns at most 100 results at a time and says how many there are."""
+
+    def api(self, key: str, items: list[dict], total: int | None = None):
+        base = FakeApi(runs=[run("test")])
+        keys = {"/check-runs": "check_runs", "/actions/runs": "workflow_runs", "/status": "statuses"}
+
+        def api(*args: str):
+            path = args[0]
+            if key not in path:
+                return base(*args)
+            page = int(path.split("&page=")[1]) if "&page=" in path else 1
+            return {"total_count": len(items) if total is None else total, keys[key]: items[(page - 1) * 100:page * 100]}
+        return api
+
+    def test_a_failure_past_the_first_page_is_failed(self):
+        bad_status = {"context": "z", "state": "failure"}
+        for key, items in (("/check-runs", [run("t")] * 150 + [run("z", conclusion="failure")]),
+                           ("/status", [{"context": "a", "state": "success"}] * 100 + [bad_status]),
+                           ("/actions/runs", [workflow("success", id_=n, workflow_id=n) for n in range(2, 252)]
+                            + [workflow("action_required", id_=1)])):
+            self.assertEqual(verdict(self.api(key, items))[0], 1, key)
+
+    def test_all_pages_passing_is_green(self):
+        self.assertEqual(verdict(self.api("/check-runs", [run("t")] * 200))[0], 0)
+
+    def test_fewer_results_than_github_counts_is_never_green(self):
+        for key in ("/check-runs", "/status", "/actions/runs"):
+            code, out = verdict(self.api(key, [], total=5))
+            self.assertEqual(code, 2, key)
+            self.assertIn("listed fewer results than it counts", out)
 
 
 class RefInAUrl(unittest.TestCase):
