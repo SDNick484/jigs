@@ -77,7 +77,7 @@ The candidates are **every repository the owner has**, taken from a listing made
       --jq '.[] | [.number, .user.login, (.head.repo.full_name // "deleted"), .head.ref] | @tsv'
   ```
 
-  A branch name is not proof: anyone can open a PR from a fork whose branch has the same name. It is the sweep's only when the head repository is `OWNER/REPO` itself **and** the author is the account you are signed in as. If the first command fails (an app's token has no user), it is the sweep's only when its number is in this sweep's own plan or report. Any other PR with that branch name is a name collision: the repository stays TODO, the PR goes in the plan with its author, and you never check out, fix, or build on its branch.
+  A branch name is not proof: anyone can open a PR from a fork whose branch has the same name. It is the sweep's only when the head repository is `OWNER/REPO` itself **and** the author is the account you are signed in as. If the first command fails (an app's token has no user), it is the sweep's only when its number is in this sweep's own plan or report. Any other PR with that branch name is a name collision: the repository stays TODO, the PR goes in the plan with its author, and you never check out, fix, or build on its branch. When that branch is in `OWNER/REPO` itself (a collaborator's or a bot's), the sweep's push would go to it: hold the repository and ask the owner.
 
 Then check each default branch with `python3 scripts/ci_state.py OWNER/REPO ref:<default branch>`. A red default branch fails that repository's PR for a reason that is not the sweep's: hold that repository and say so.
 
