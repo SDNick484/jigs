@@ -95,7 +95,7 @@ Commit code fixes separately from the record, and before it, so the record's dif
 python3 scripts/scan_capture.py PATH_TO_CAPTURES [--deny FILE]
 ```
 
-Take captures with the repo's own tool (it scrubs), then scan them. A "must fix" means the repo's scrubber missed a field: fix the scrubber and add a test in their own commit, take or scrub the capture again, scan again. Go through the "look at" list with the person: each is theirs to accept or mask. Ask them for a `--deny` file of the names no pattern can know. Only then add the captures, and never a raw debug log.
+Take captures with the repo's own tool (it scrubs), then scan them. A "must fix" means the repo's scrubber missed a field: fix the scrubber and add a test in their own commit, take or scrub the capture again, scan again. Go through the "look at" list with the person: each is theirs to accept or mask. Ask them for a `--deny` file of the names no pattern can know. A file or a key it shows as `<file 2>` or `<key 3>` has the finding in its own name: run it again with `--show` in the person's terminal, not here, to see it. `not-json` means the file is cut short: take it again. Only then add the captures, and never a raw debug log.
 
 ## 6. Check
 

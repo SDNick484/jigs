@@ -10,6 +10,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -24,6 +25,8 @@ DOC_MAC = "00:00:5E:00:53:0A"
 MAIL = "owner" + "@" + "mail.test"
 UUID = "-".join(["72d0aab4", "2ed8", "4644", "84d2", "0031bdae356e"])
 FOUR_PART_VERSION = ".".join("1234")  # a build number after a three-part version parses as an address
+BARE_MAC = REAL_MAC.replace(":", "")
+JWT = ".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxIn0", "c2lnbmF0dXJl"])
 GLOBAL_V6 = ":".join(["2606", "4700", "", "1111"])
 
 
@@ -100,6 +103,139 @@ class MustFixTests(unittest.TestCase):
         self.assertIn("ip", out.getvalue())
 
 
+def found(value: object, key: str = "message") -> list[str]:
+    return [rule for _, rule in rules(scan({key: value})[1])]
+
+
+class ShapeTests(unittest.TestCase):
+    """The ways a device writes the same thing."""
+
+    def test_hardware_addresses(self):
+        dotted = ".".join([BARE_MAC[:4], BARE_MAC[4:8], BARE_MAC[8:]]).lower()
+        for text in (BARE_MAC, BARE_MAC.lower(), dotted, f"MAC:{REAL_MAC}", f"client-{REAL_MAC}", f"device-{REAL_MAC}",
+                     f"esp-{BARE_MAC}", f"shelly_{BARE_MAC}/up", REAL_MAC + ":FF:FE", f"mac={REAL_MAC}, up"):
+            self.assertEqual(found(text), ["mac"], text)
+        for text in ("202612121212", "deadbeefcafe", DOC_MAC.replace(":", ""), "a45e6001020", ":".join(["ab", "12"] * 10)):
+            self.assertEqual(found(text), [], text)
+        for key in ("build", "commit", "sw_version", "gitHash"):
+            self.assertEqual(found(BARE_MAC.lower(), key), [], key)
+
+    def test_internet_addresses(self):
+        padded = ".".join(["010", "020", "030", "040"])
+        for text in (padded, f"addr:{GLOBAL_V6}", f"peer.{GLOBAL_V6}", f"[{GLOBAL_V6}]:443", f"src:{GLOBAL_V6}:up", f"ip:{LAN_IP}"):
+            self.assertEqual(found(text), ["ip"], text)
+        for text in ("addr:2001:db8::1", "std::dec", "code::beef", "at 12:30:00:", "a::b::c", "192.000.002.007", "300.1.1.1"):
+            self.assertEqual(found(text), [], text)
+
+    def test_only_a_version_under_a_version_key_is_not_an_address(self):
+        for key in ("switch_ip", "switch", "fw_wan_ip", "firmware_server", "releaseHost", "software"):
+            self.assertEqual(found(LAN_IP, key), ["ip"], key)
+        self.assertEqual(found(f"http://{LAN_IP}/fw.bin", "firmware"), ["ip"])
+        self.assertEqual(found(GLOBAL_V6, "version"), ["ip"])
+        for key in ("sw", "fw_version", "firmwareVersion", "build", "hw"):
+            self.assertEqual(found(FOUR_PART_VERSION, key), [], key)
+            self.assertEqual(found("v" + FOUR_PART_VERSION + "-rc1", key), [], key)
+
+    def test_uuids_after_a_hyphen_and_ids_without_hyphens(self):
+        self.assertEqual(found(f"device-{UUID}"), ["uuid"])
+        self.assertEqual(found(f"topic/client-{UUID}/state"), ["uuid"])
+        _, report = scan({"m": f"id {UUID.replace('-', '')} joined"})
+        self.assertEqual((report["must_fix"], rules(report, "look_at")), ([], [("m", "opaque")]))
+
+    def test_escaped_text_is_read_unescaped(self):
+        self.assertEqual(found(MAIL.replace("@", "%40")), ["email"])
+        self.assertEqual(found(MAIL.replace("@", "&#64;")), ["email"])
+        self.assertEqual(found(MAIL.replace("@", "%2540")), ["email"])
+        self.assertEqual(found(REAL_MAC.replace(":", "%3A")), ["mac"])
+        self.assertEqual(found("next=%2Fcb%3Ftoken%3Dabc123"), ["credential"])
+
+    def test_brackets_hide_only_a_label(self):
+        self.assertEqual(found(f"<{MAIL}>"), ["email"])
+        self.assertEqual(found(f"<{REAL_MAC}>"), ["mac"])
+        self.assertEqual(found("<hunter2!>", "password"), ["secret-key"])
+        for label in ("<redacted>", "<hub-id>", "<ip 2>", "<client_name>", "***"):
+            self.assertEqual(found(label, "password"), [], label)
+
+
+class CredentialTests(unittest.TestCase):
+    def test_key_names(self):
+        for key in ("x-api-key", "client-key", "private-key", "wpa_psk", "pwd", "passcode", "passwords", "password1",
+                    "password_hash", "access_key", "jwt", "bearer", "wifiPassword", "networkKey", "Set-Cookie"):
+            self.assertEqual(found("hunter2", key), ["secret-key"], key)
+        self.assertEqual((found("1234", "pin"), found(4321, "pinCode")), (["secret-key"], ["secret-key"]))
+        for key, value in (("pin", 4), ("compass", 180), ("bypass", "x1"), ("spinner", "abcd"), ("keyboard", "us"), ("author", "x"),
+                           ("OAuth2PasswordBearer", "roms.read")):
+            self.assertEqual(found(value, key), [], key)
+
+    def test_a_credential_one_level_down(self):
+        self.assertEqual(rules(scan({"token": {"value": "abc", "expires": 5, "type": "x"}})[1]), [("token.value", "secret-key")])
+        self.assertEqual(rules(scan({"params": [{"name": "password", "value": "abc"}]})[1]), [("params[0].value", "secret-key")])
+        self.assertEqual(rules(scan({"password": ["abc"]})[1]), [("password[0]", "secret-key")])
+        self.assertEqual(rules(scan({"auth": {"mode": "pairing"}, "params": [{"name": "volume", "value": "9"}]})[1]), [])
+
+    def test_inside_a_text(self):
+        texts = ("https://host.example/state?access_token=abc123", "Authorization: Bearer abc.def-123", f"got {JWT} back",
+                 "mqtt://" + "user:hunter2" + "@host.example", "password = hunter2", '"token":"abc"', "<token>abc</token>",
+                 "<Password type='x'>abc</Password>", '<param name="password" value="abc"/>', "Set-Cookie: sid=1",
+                 "-----BEGIN " + "RSA PRIVATE KEY-----", "wpa_psk=abcdefgh", "Basic dXNlcjpodW50ZXIy")
+        for text in texts:
+            self.assertEqual(found(text), ["credential"], text)
+            code, report = scan(f"ok\n{text}\n", name="debug.log")
+            self.assertEqual((code, rules(report)), (1, [("2", "credential")]), text)
+
+    def test_talk_about_a_credential_is_not_one(self):
+        for text in ("token: expired", "password required", "auth: ok", "token=<redacted>", "Authorization: Bearer <redacted>",
+                     "basic information", "https://user:***@host.example", "<password></password>", "compass: 180", "pin: 4",
+                     "the token bucket: 5 left"):
+            self.assertEqual(found(text), [], text)
+
+    def test_said_once_under_a_key_that_says_it_too(self):
+        self.assertEqual(found("Bearer abc123def", "authorization"), ["secret-key"])
+
+
+class KeyAndNameTests(unittest.TestCase):
+    def deny(self, *terms: str, encoding: str = "utf-8") -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "deny.txt"
+        path.write_text("\n".join(terms), encoding=encoding)
+        return str(path)
+
+    def test_a_key_is_scanned_and_not_printed(self):
+        doc = {"clients": {"x": 1, REAL_MAC: {"addr": LAN_IP}, MAIL: 2, "Front Room": 3}}
+        _, report = scan(doc, "--deny", self.deny("front room"))
+        self.assertEqual(rules(report), [("clients.<key 2>", "mac"), ("clients.<key 2>.addr", "ip"),
+                                         ("clients.<key 3>", "email"), ("clients.<key 4>", "deny #1")])
+        self.assertNotIn(REAL_MAC, json.dumps(report))
+        self.assertIn(REAL_MAC, json.dumps(scan(doc, "--show")[1]))
+
+    def test_an_identity_key_that_holds_one_is_not_printed_either(self):
+        _, report = scan({f"{REAL_MAC}_account": "x"})
+        self.assertNotIn(REAL_MAC, json.dumps(report))
+
+    def test_both_of_two_equal_keys_are_read(self):
+        self.assertEqual(rules(scan('{"token": "abc", "token": ""}')[1]), [("token", "secret-key")])
+
+    def test_a_file_name_is_scanned_and_not_printed(self):
+        code, report = scan({"a": LAN_IP}, name=f"dump-{BARE_MAC}.json")
+        self.assertEqual((code, [f["where"] for f in report["must_fix"]]), (1, ["<file 1>: its name", "<file 1>:a"]))
+        code, report = scan({"a": 1}, "--deny", self.deny("front room"), name="Front%20Room.json")
+        self.assertEqual([f["rule"] for f in report["must_fix"]], ["deny #1"])
+
+    def test_the_folder_a_scan_is_started_in_is_not_a_name_to_commit(self):
+        with tempfile.TemporaryDirectory(prefix="plumbus") as tmp:
+            (Path(tmp) / "a.json").write_text("{}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sc.main([tmp, "--deny", self.deny("plumbus")]), 0)
+
+    def test_the_deny_file(self):
+        self.assertEqual(scan({"a": "Plumbus 9"}, "--deny", self.deny("plumbus", encoding="utf-8-sig"))[0], 1)
+        self.assertEqual(scan({"a": "front%20room"}, "--deny", self.deny("Front Room"))[0], 1)
+        self.assertEqual(scan({"a": "<front room>"}, "--deny", self.deny("Front Room"))[0], 1)
+        self.assertEqual(scan({"a": "x"}, "--deny", self.deny("# only a comment", ""))[0], 2)
+        self.assertEqual(scan({"a": "x"}, "--deny", self.deny("caf\u00e9", encoding="utf-16"))[0], 2)
+
+
 class LookAtTests(unittest.TestCase):
     def test_identity_keys_are_reported_once_per_key_and_do_not_fail(self):
         code, report = scan({"hub": {"serial": "SN123", "hubId": "771", "tz": "UTC+1"},
@@ -137,6 +273,29 @@ class FileTests(unittest.TestCase):
         code, report = scan(json.dumps({"topic": "up"}) + "\n" + json.dumps({"topic": REAL_MAC + "/up"}) + "\n",
                             name="messages.jsonl")
         self.assertEqual((code, rules(report)), (1, [("[line 2].topic", "mac")]))
+
+    def test_a_byte_order_mark_does_not_turn_json_into_text(self):
+        self.assertEqual(rules(scan("\ufeff" + json.dumps({"password": "abc"}))[1]), [("password", "secret-key")])
+
+    def test_one_bad_line_does_not_turn_the_others_into_text(self):
+        log = "\n".join([json.dumps({"password": "abc"}), "12 connected", '{"cut": "of', json.dumps([1])])
+        for name in ("m.log", "m.jsonl"):
+            self.assertEqual(rules(scan(log, name=name)[1]), [("[line 1].password", "secret-key")], name)
+
+    def test_json_that_cannot_be_read_must_be_taken_again(self):
+        cut = json.dumps({"a": {"b": 1, "c": [1, 2]}}, indent=2)[:-6]
+        self.assertEqual([f["rule"] for f in scan(cut)[1]["must_fix"]], ["not-json"])
+        self.assertEqual([f["rule"] for f in scan(cut, name="dump")[1]["must_fix"]], ["not-json"])
+        self.assertIn("not-json", [f["rule"] for f in scan("[" * 5000 + "]" * 5000)[1]["must_fix"]])
+        self.assertEqual(scan("[2026-01-02 12:30] up\n", name="debug.log")[1]["must_fix"], [])
+
+    def test_a_long_value_is_read_quickly(self):
+        started = time.monotonic()
+        for text in ("a" * 300000, "a." * 150000, "ab:" * 100000, "a@" * 100000, "token" * 60000, "<a " * 100000,
+                     "%25" * 50000, "1." * 100000, "Bearer " * 40000, "://a" * 60000, "a_" * 100000, "name='a' " * 30000, "a=" * 100000, "token=" * 40000):
+            with self.subTest(text=text[:8]):
+                scan({"a": text})
+        self.assertLess(time.monotonic() - started, 20)
 
     def test_a_directory_is_walked_and_a_binary_file_is_named_not_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
