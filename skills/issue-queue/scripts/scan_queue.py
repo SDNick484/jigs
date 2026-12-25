@@ -89,7 +89,9 @@ PUBLISH = re.compile(
     r"announce|deploy to production)",
     re.I,
 )
-ISSUE_REF = re.compile(r"(?<![\w/])#(\d+)\b")
+# At most ten digits: no issue number is longer, and int() refuses a string of thousands.
+ISSUE_REF = re.compile(r"(?<![\w/])#(\d{1,10})\b")
+CLOSES = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d{1,10})(?!\d)", re.I)
 FILE_REF = re.compile(r"`?([\w./-]+\.(?:py|md|toml|ya?ml|jsonl|json|sh|txt)\b)`?")
 STEP_REF = re.compile(r"\bsteps?\s+\*{0,2}(\d+)(?:\s*(?:to|-|–)\s*(\d+))?", re.I)
 IDENT = re.compile(r"`([A-Za-z_][\w.-]{2,})`")
@@ -254,7 +256,7 @@ def main() -> int:
     never_a_base = []
     for pr in open_prs:
         counts, why = pr_standing(pr)
-        closes = re.findall(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", pr["body"] or "", re.I)
+        closes = CLOSES.findall(pr["body"] or "")
         for n in closes if counts else []:
             in_progress.setdefault(int(n), []).append(pr["number"])
         if why:

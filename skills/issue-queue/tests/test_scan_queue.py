@@ -50,6 +50,12 @@ class Patterns(unittest.TestCase):
     def test_issue_refs_skip_paths_and_words(self):
         self.assertEqual(scan_queue.ISSUE_REF.findall("after #31, see other/repo#16 and abc#7"), ["31"])
 
+    def test_a_number_too_long_to_be_an_issue_is_no_reference(self):
+        # int() raises on more than 4,300 digits, which let any pull request body stop the scan.
+        long = "9" * 5000
+        self.assertEqual(scan_queue.CLOSES.findall(f"Closes #{long}, fixes #12"), ["12"])
+        self.assertEqual(scan_queue.ISSUE_REF.findall(f"after #{long} and #31"), ["31"])
+
     def test_header_lines(self):
         body = "**Suggested model:** Sonnet. small\n**Runs after:** #31 (why)\n**Needs the owner:** no\n"
         self.assertEqual(scan_queue.HEADER["runs_after"].search(body).group(1).strip(), "#31 (why)")
