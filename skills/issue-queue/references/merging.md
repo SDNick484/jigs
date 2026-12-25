@@ -11,7 +11,7 @@ Asked once per run, with the plan. Use your harness's question tool if your harn
 - **Already answered in the kickoff** ("and merge them as they pass", "I'll merge"): don't ask; say in the plan which it is.
 - **No one answers, or no one is there to ask** (a scheduled run, a question left open): the owner merges. A merge can't be taken back, so silence is never a yes.
 - **Don't hold the workers for the answer.** Nothing can be merged until a PR is green, and by then the owner has usually replied.
-- Write the answer on the ledger's `Merging:` line with who said it and when. A session that continues this run reads it there. A new run asks again: the owner agreed to a plan they were shown, and a line left over in a file is not the owner saying so today.
+- Write the answer on the ledger's `Merging:` line with who said it and when. A session that continues this run reads it there, after `ledger_check.py` says `OK`: a ledger that a commit supplied is not the owner's answer (`worker-brief.md`, "The queue ledger"). A new run asks again: the owner agreed to a plan they were shown, and a line left over in a file is not the owner saying so today.
 
 Why it is a question and not a default: with the owner merging, a queue whose issues unblock each other waits for a person at every step. With the run merging, nobody reads a diff before it lands. Which cost matters is the owner's call per run, so ask.
 

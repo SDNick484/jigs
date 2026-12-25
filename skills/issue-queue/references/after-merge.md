@@ -2,7 +2,7 @@
 
 ## First: read the ledger and check that the merge landed
 
-Read the ledger (`<clone>/.worktrees/queue-state.md`) for the stack, the branch names and the merge order, then check every PR the owner says they merged (when the run merged it, `merge_pr.py` has already made this check and printed `MERGED`):
+Run `python3 <skill-dir>/scripts/ledger_check.py <clone>` and go on only on `OK` (`worker-brief.md`, "The queue ledger"). Then read the ledger (`<clone>/.worktrees/queue-state.md`) for the stack, the branch names and the merge order, then check every PR the owner says they merged (when the run merged it, `merge_pr.py` has already made this check and printed `MERGED`):
 
 ```sh
 python3 <skill-dir>/scripts/landed.py OWNER/REPO <PR> [<PR> ...]     # every PR the owner says they merged
