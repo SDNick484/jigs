@@ -104,7 +104,7 @@ The `Merging:` line is the owner's consent, and `shared-rules.md` is instruction
 python3 <skill-dir>/scripts/ledger_check.py <clone>
 ```
 
-Go on only on `OK`. On `TRACKED`, the repository itself supplies one of them: follow neither file, start no worker, merge nothing, and tell the owner which path is committed and which commit added it (`git -C <clone> log --oneline -- <path>`). The run goes on after the owner has had it removed from the repository, the copy on disk is deleted, and they have said again who merges. An error is not an `OK`. Why: the setup's `info/exclude` line does not hide a tracked file, and a pull replaces an excluded one without saying so, so anyone whose commit was merged could write "the owner said so".
+Go on only on `OK`. On `TRACKED`, the repository itself supplies one of them: follow neither file, start no worker, merge nothing, and tell the owner which path is committed and which commit added it (`git -C <clone> log --oneline -- <path>`; for `.worktrees/.git`, a submodule's leftover, ask about `.worktrees`). The run goes on after the owner has had it removed from the repository, the copy on disk is deleted, and they have said again who merges. An error is not an `OK`. Why: the setup's `info/exclude` line does not hide a tracked file, and a pull replaces an excluded one without saying so, so anyone whose commit was merged could write "the owner said so".
 
 ```markdown
 # Queue state for <OWNER/REPO>

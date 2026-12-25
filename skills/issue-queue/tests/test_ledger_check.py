@@ -93,6 +93,19 @@ class LedgerCheck(unittest.TestCase):
         self.git("update-index", "--add", "--cacheinfo", f"160000,{self.git('rev-parse', 'HEAD').strip()},.worktrees")
         self.assertEqual(self.check()[0], 1)
 
+    def test_what_a_removed_submodule_left_behind(self):
+        self.write(".worktrees/queue-state.md")
+        self.write(".worktrees/.git")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(".worktrees/.git", out)
+
+    @unittest.skipUnless(os.name == "posix" and os.uname().sysname == "Linux", "needs a byte-string file name")
+    def test_a_clone_path_that_is_not_utf8(self):
+        moved = Path(os.fsdecode(os.fsencode(self.clone) + b"\xff"))
+        self.clone.rename(moved)
+        self.assertEqual(self.check(moved)[0], 0)
+
     def test_another_letter_case_and_other_files_there(self):
         self.git("add", "-f", str(self.write(".worktrees/.gitkeep")))
         self.assertEqual(self.check()[0], 0)

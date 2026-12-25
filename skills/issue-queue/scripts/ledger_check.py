@@ -12,7 +12,11 @@ without a word.
 Every tracked path is compared with the two files, and with .worktrees itself, by what it is on
 disk and not by its spelling: on Windows and macOS another name (a short name, another letter
 case) can open the same file. A committed link or submodule in place of .worktrees is caught the
-same way. Other tracked files under .worktrees do not matter.
+same way, and so is what a submodule there leaves behind when a later commit removes it. Other
+tracked files under .worktrees do not matter.
+
+It reads what is tracked now. A note that was tracked and then taken out of the index but left on
+disk (`git rm --cached`) passes, so after a TRACKED delete the copy on disk too.
 
 Prints OK or TRACKED on the first line, then the tracked paths. Reads only: git and the file
 system, no network. Exit 0 OK, 1 TRACKED (follow neither file and merge nothing), 2 when it could
@@ -47,7 +51,8 @@ def tracked_notes(clone: Path) -> list[str]:
     names = {f"{FOLDER}/{n}".lower() for n in NOTES} | {FOLDER}
     ours = {identity(p) for p in (folder, *(folder / n for n in NOTES))} - {None}
     root = os.fsencode(clone)
-    hits = []
+    # A checkout does not delete a submodule's files with it. The run's own folder has no .git.
+    hits = [f"{FOLDER}/.git"] if os.path.lexists(folder / ".git") else []
     for raw in done.stdout.split(b"\0"):
         if not raw:
             continue
@@ -73,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     clone = Path(argv[0])
     try:
         top = subprocess.run(["git", "-C", str(clone), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True)
-        if top.returncode or not os.path.samefile(top.stdout.rstrip("\n"), clone):
+                             capture_output=True)
+        if top.returncode or not os.path.samefile(os.fsdecode(top.stdout.rstrip(b"\r\n")), clone):
             raise OSError(f"{clone} is not the top of a git checkout")
         hits = tracked_notes(clone)
     except OSError as err:

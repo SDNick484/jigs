@@ -93,7 +93,7 @@ PUBLISH = re.compile(
 ISSUE_REF = re.compile(r"(?<![\w/])#(\d{1,10})\b")
 CLOSES = re.compile(r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d{1,10})(?!\d)", re.I)
 FILE_REF = re.compile(r"`?([\w./-]+\.(?:py|md|toml|ya?ml|jsonl|json|sh|txt)\b)`?")
-STEP_REF = re.compile(r"\bsteps?\s+\*{0,2}(\d+)(?:\s*(?:to|-|–)\s*(\d+))?", re.I)
+STEP_REF = re.compile(r"\bsteps?\s+\*{0,2}(\d{1,10})(?!\d)(?:\s*(?:to|-|–)\s*(\d{1,10})(?!\d))?", re.I)
 IDENT = re.compile(r"`([A-Za-z_][\w.-]{2,})`")
 # GitHub's `author_association` for the people connected to the repository. Only OWNER proves push
 # access: a MEMBER of the organisation or an invited COLLABORATOR may be able to read and no more,

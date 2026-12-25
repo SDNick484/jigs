@@ -24,7 +24,7 @@ python3 <skill-dir>/scripts/landed.py OWNER/REPO --opened <every PR this run has
 ```
 
 - `OPEN` (and `LANDED` for what the ledger already shows as merged): go on.
-- `LANDED` for a PR the ledger does not show as merged: the owner merged it. Do `after-merge.md` for it first, from "Before any rebase": what you were about to push may sit on it.
+- `LANDED` for a PR the ledger does not show as merged: the owner merged it. Run `ledger_check.py`, go on only on `OK`, and do `after-merge.md` for it first, from "Before any rebase": what you were about to push may sit on it.
 - `NOT_ON_DEFAULT`: stop pushing. A PR merged into another branch; offer the repair in `after-merge.md` first, since every push on top of it adds to what the repair PR has to carry.
 - `RETARGETED`: a PR pointed at another branch and has just been moved to the default branch. Do what step 1g says for it (CI again, its description).
 - `CLOSED`: the owner closed it. Ask before pushing anything that sits on it.
@@ -46,7 +46,7 @@ It refuses unless the PR is open, is this run's branch (in this repository, not 
 The loop:
 
 1. Wait: `ci_state.py OWNER/REPO <every open PR of the run> --wait`.
-2. Merge what is green **and next in the planned merge order**. Within a lane or a stack, bottom first: a branch contains the commits of the branches under it, so merging an upper PR first lands the lower ones' work without their own PR having been the one that passed. PRs in lanes that share nothing have no order between them.
+2. Run `python3 <skill-dir>/scripts/ledger_check.py <clone>` and go on only on `OK`: the last restack may have brought a committed ledger into the clone. Merge what is green **and next in the planned merge order**. Within a lane or a stack, bottom first: a branch contains the commits of the branches under it, so merging an upper PR first lands the lower ones' work without their own PR having been the one that passed. PRs in lanes that share nothing have no order between them.
 3. After each `MERGED`: set the ledger row to `merged`, then `after-merge.md` from "Before any rebase" (restack what sat on it or shares an append point with it, gate, push, clean up).
 4. Read the default branch: `ci_state.py OWNER/REPO ref:<default branch>`. On `FAILED`, stop merging: everything merged after this would sit on a red branch and fail for a reason that is not its own.
 5. Re-sort the queue. An issue the merge unblocked starts now, from the freshly fetched default branch.
