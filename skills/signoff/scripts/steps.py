@@ -10,6 +10,7 @@ Reads each issue's "**Needs the owner:**" line and the pull requests that close 
 
 GitHub does not record that a step was done, so a MERGED line can be finished work: that is what the rest
 of the skill finds out. A tracker that keeps its own list of these is the better source when there is one.
+An issue whose "**Check:**" line can be read whole has it printed after the step: how that step is settled.
 
 Anyone can write on a public repository, so a step is printed only when the issue's author is known to have
 push access; the rest are listed under NOT COUNTED by number and author. Step text is quoted, on one line:
@@ -112,7 +113,13 @@ class Repo:
         if not self.trusted(issue):
             self.outside[issue["number"]] = login_of(issue)
             return None
-        return quoted(text)
+        return quoted(text) + (self.check(issue) if at_the_end else "")
+
+    @staticmethod
+    def check(issue: dict[str, Any]) -> str:
+        m = scan_queue.HEADER["check"].search(issue.get("body") or "")
+        words, unknown = scan_queue.check_words(m.group(1) if m else None)
+        return f"  check: {'; '.join(words)}" if words and not unknown else ""
 
     def age(self, stamp: str) -> int:
         return max(0, (self.now - when(stamp)).days)

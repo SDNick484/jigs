@@ -74,6 +74,7 @@ Three results stop the run before planning:
 
 - `scan_queue.py` prints `default branch: none`, or `ci_state.py` prints `NO_BRANCH`: the repo has no commits, so there is nothing to branch from. Say so and offer the seeding commit (section 3).
 - `scan_queue.py` prints `PR #N is opened against <branch>`: an open pull request targets something other than the default branch, so merging it will not land. Say so before planning around it; retarget it if this run opened it.
+- `scan_queue.py` prints `!! Check:`: a tracker would ignore that issue's `Check` line. Say which word is wrong and what it should be; it holds nothing up.
 - `scan_queue.py` prints `cited but not on <branch>` for a document the issue tells the worker to read (a spec, a plan). The issue's contract is missing. Say which document and offer to add it. The same line appears for a document the issue will create, or one that arrives with an issue it `Builds on`; read the sentence to tell which, and ignore those cases.
 
 ### 1b. Sort the queue
@@ -170,7 +171,7 @@ When the owner merges, this starts when they say "merged". When the run merges f
 
 1. Read the queue (`scan_queue.py`) and the repo rules (step 0), so the new issue knows its neighbours.
 2. Draft it with the template in `references/issue-format.md`: the opening line, `**Suggested model:**` as a tier (`heavy`, `standard` or `fast`, never a model name: the issue may be run from another harness) with a reason, the header lines, Goal, Why, what's already there to build on, what to build, tests and docs, Done when.
-3. Fill `**Runs after:**` and `**Needs the owner:**` honestly. If the new issue rests on something another open issue might overturn, that is a dependency; name it on both sides.
+3. Fill `**Runs after:**` and `**Needs the owner:**` honestly. If the new issue rests on something another open issue might overturn, that is a dependency; name it on both sides. With an "at the end" part, add `**Check:**` so the step it leaves can be settled: `deployed; look /path; at phone` (the words are in `references/issue-format.md`).
 4. Reserve shared numbers in `**Reserves:**` only as a suggestion; the queue run hands out the final ones.
 5. Show the owner the draft. Create it (`gh api repos/OWNER/REPO/issues -f title=... -f body=@file`) when they say so, or straight away if they asked to "file" or "add" it. Public repos: no addresses, account names or hostnames in the body.
 

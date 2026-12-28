@@ -189,6 +189,68 @@ class DefaultBranch(unittest.TestCase):
         self.assertEqual(scan_queue.HEADER["builds_on"].search(body).group(1).strip(), "#1 (uses its schema)")
 
 
+class CheckLine(unittest.TestCase):
+    """`Check:` says how a step at the end is settled. A tracker ignores a line it cannot read whole,
+    so a word it does not know is worth a warning while the issue is still being written."""
+
+    END = "**Runs after:** none\n**Needs the owner:** at the end: say whether the columns match\n"
+
+    def test_every_word(self):
+        words, unknown = scan_queue.check_words("deployed; up; managed; tag v1.2.0; look /board?place=desk; at phone")
+        self.assertEqual(words, ["deployed", "up", "managed", "tag v1.2.0", "look /board?place=desk", "at phone"])
+        self.assertEqual(unknown, [])
+
+    def test_spelling_that_does_not_matter(self):
+        # GitHub's editor ends lines with \\r\\n, and `.` in a pattern takes the \\r along.
+        for end in ("", "\r"):
+            self.assertEqual(scan_queue.check_words(" Deployed ;  `look   /Board`; At Phone; deployed. ; up" + end),
+                             (["deployed", "look /Board", "at phone", "up"], []))
+
+    def test_words_it_does_not_know(self):
+        for word in ("deploy", "deployed now", "tag", "tag v1 v2", "tag ../x", "look", "look board",
+                     "look https://app.example.com/board", "at", "at the phone", "at 3", "up?"):
+            self.assertEqual(scan_queue.check_words(f"deployed; {word}"), (["deployed"], [word]), word)
+
+    def test_no_line_and_a_template_are_nothing(self):
+        for line in (None, "", " ; ", "<deployed; look /path; at phone>"):
+            self.assertEqual(scan_queue.check_words(line), ([], []), line)
+
+    def test_the_header_does_not_reach_into_the_next_line(self):
+        self.assertIsNone(scan_queue.HEADER["check"].search("**Check:**\n\n## Goal"))
+
+    def problems(self, body: str) -> tuple[list[str], str]:
+        fake = FakeGh([prompt(2, body)])
+        return json.loads(scan(fake, "--json"))["prompts"][0]["check_problems"], scan(fake)
+
+    def test_a_good_line_is_printed_and_quiet(self):
+        problems, out = self.problems(self.END + "**Check:** deployed; look /board; at phone")
+        self.assertEqual(problems, [])
+        self.assertIn("check: deployed; look /board; at phone", out)
+        self.assertNotIn("!! Check", out)
+
+    def test_a_word_it_does_not_know_is_flagged(self):
+        problems, out = self.problems(self.END + "**Check:** deploy; look /board")
+        self.assertEqual(len(problems), 1)
+        self.assertIn('!! Check: "deploy" is not one of the words', out)
+
+    def test_a_step_nobody_will_look_at_is_noted(self):
+        note = "closes without the owner"
+        self.assertIn(note, self.problems(self.END + "**Check:** deployed; up")[1])
+        for check in ("deployed; look /board", "deployed; at phone", "deploy", "deployed; deploy"):
+            self.assertNotIn(note, self.problems(self.END + f"**Check:** {check}")[1], check)
+
+    def test_a_line_with_no_step_at_the_end_is_flagged(self):
+        for owner in ("no", "before starting: choose a host"):
+            problems, _ = self.problems(f"**Runs after:** none\n**Needs the owner:** {owner}\n**Check:** deployed")
+            self.assertEqual(len(problems), 1, owner)
+            self.assertIn("at the end", problems[0])
+
+    def test_an_issue_without_the_line_is_as_before(self):
+        problems, out = self.problems(self.END)
+        self.assertEqual(problems, [])
+        self.assertNotIn("!! Check", out)
+
+
 class Authors(unittest.TestCase):
     """Anyone can open an issue on a public repository; only one from someone who can push is a
     prompt to run. A member or a collaborator may have read access only."""

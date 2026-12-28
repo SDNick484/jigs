@@ -38,7 +38,16 @@ If the owner named one app, repository, or place, keep only those steps. Say how
 
 "Deploy it, then check the list on your phone and turn on the alert" is three parts: a machine can answer the first, the owner's eyes the second, and the owner's hands the third. A step is closed only when every part is proven. Splitting is what stops a step being closed on its easiest part.
 
-For each part write the question it asks, in a form with a yes or a no.
+For each part write the question it asks, in a form with a yes or a no. An issue can name its parts itself, on a `**Check:**` line (`deployed; look /list; at phone`): the first four words below are a machine's, the other two are the owner's.
+
+| Word | Test it with |
+| --- | --- |
+| `deployed` | `evidence.py contains`, for every deploy of the repository |
+| `up` | the same, and each health check answering |
+| `managed` | the deploy tool's own list |
+| `tag v1.2.0` | `evidence.py tag` |
+| `look /path` | a screenshot and the owner's yes (stage 5) |
+| `at phone` | the owner, in the sitting for that place (stage 6) |
 
 ## 3. Test the parts a machine can answer
 

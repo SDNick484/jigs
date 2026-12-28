@@ -99,6 +99,13 @@ class Steps(unittest.TestCase):
         self.assertEqual(rows(run(api)[1]),
                          ['MERGED  example/app#3  #9 merged 2026-12-22, 5d  "say whether the page reads well"'])
 
+    def test_how_the_step_is_settled_is_printed_when_it_can_be_read(self):
+        def last(check: str) -> str:
+            body = f"{CHECK}\n**Check:** {check}"
+            return rows(run(GitHub(issues=[issue(3, body)], open_prs=[pull(9, "Closes #3")]))[1])[0]
+        self.assertTrue(last("Deployed; look /list; at phone").endswith('reads well"  check: deployed; look /list; at phone'))
+        self.assertTrue(last("deploy; at phone").endswith('reads well"'))
+
     def test_a_pull_request_closed_without_merging_leaves_nothing(self):
         api = GitHub(closed_prs=[pull(9, "Fixes #3")], closed_issues=[issue(3, CHECK)])
         self.assertEqual(rows(run(api)[1]), [])

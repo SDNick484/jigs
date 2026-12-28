@@ -9,7 +9,8 @@ This issue is a prompt for a fresh agent session. Paste it, or say "work the iss
 
 **Suggested model:** <heavy | standard | fast>. <one-line reason>
 **Runs after:** <none | #N (why: for example, an open pull request that rewrites this page)>
-**Needs the owner:** <no | at the end: deploy, or a CDN setting only the owner can change>
+**Needs the owner:** <no | at the end: a CDN setting only the owner can change, or the deploy where nothing deploys by itself>
+**Check:** <deployed>   (only with an "at the end" part, and with `at desk` or `at host` beside it when the owner has something to do)
 **Reserves:** none
 
 ## Goal
