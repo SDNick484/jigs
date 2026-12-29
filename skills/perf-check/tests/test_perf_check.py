@@ -360,13 +360,13 @@ class ApiVerdict(unittest.TestCase):
         self.assertEqual(self.verdict(600, timed(500, connect=450)), "pass")  # a long way away, not slow
 
 
-def seen(first: bool = True, **visit) -> dict:
+def seen(first: bool = True, worst: bool = False, **visit) -> dict:
     """A page row made from visits with these numbers. A list gives one value per visit."""
     good = {"ttfb_ms": 10, "lcp_ms": 300, "cls": 0.0, "requests": 5, "cached": 0, "kb": 100}
     n = max([len(v) for v in visit.values() if isinstance(v, list)], default=1)
     visits = [{**good, **{k: v[i] if isinstance(v, list) else v for k, v in visit.items()},
                "why": "", "doubts": [], "notes": []} for i in range(n)]
-    return perf_check.page_row("/", "desktop", "first" if first else "repeat", visits, n)
+    return perf_check.page_row("/", "desktop", "first" if first else "repeat", visits, n, worst=worst)
 
 
 class PageVerdict(unittest.TestCase):
@@ -688,16 +688,213 @@ class SavedRuns(Bench):
         self.assertEqual((code, saved["complete"], list(api_rows(saved))), (2, False, ["/api/a"]))
 
 
+class WorstVisit(unittest.TestCase):
+    """--worst: a fix is accepted on its worst visit. The saved fields keep their medians."""
+
+    def test_paint_and_size_with_and_without(self) -> None:
+        for key, values, words, note in (
+                ("lcp_ms", [300, 9000, 300], "largest paint 9000 ms (limit 2500 ms), in the worst of 3 visits",
+                 "largest paint was over the limit in 1 of 3 visits, at most 9000 ms"),
+                ("kb", [100, 5000, 100], "5000 KB for a first visit (limit 2048), in the worst of 3 visits",
+                 "a first visit was over the size limit in 1 of 3 visits, at most 5000 KB")):
+            plain, strict = seen(**{key: values}), seen(worst=True, **{key: values})
+            self.assertEqual((plain["verdict"], plain["over"], plain["notes"]), ("pass", [], [note]))
+            self.assertNotIn("worst", plain)
+            self.assertEqual((strict["verdict"], strict["over"], strict["notes"]), ("OVER", [words], []))
+            self.assertEqual((strict[key], strict["worst"][key], strict["worst"]["visits"]), (values[0], values[1], 3))
+
+    def test_no_size_note_when_the_median_is_over_too(self) -> None:
+        row = seen(kb=[5000, 6000, 100])
+        self.assertEqual((row["verdict"], row["notes"]), ("OVER", []))
+        self.assertEqual(seen(first=False, kb=[100, 5000, 100])["notes"], [])
+
+    def test_the_size_of_a_repeat_visit_is_not_judged(self) -> None:
+        row = seen(first=False, worst=True, kb=[100, 5000, 100], lcp_ms=[300, 9000, 300])
+        self.assertEqual(len(row["over"]), 1, row["over"])
+        self.assertIn("largest paint", row["over"][0])
+        self.assertNotIn("kb", row["worst"])
+
+    def test_within_the_limits_on_every_visit_passes(self) -> None:
+        self.assertEqual(seen(worst=True, lcp_ms=[2500, 300, 300], kb=[2048, 1, 1])["verdict"], "pass")
+
+    def test_a_missing_number_is_never_a_pass(self) -> None:
+        for key in ("lcp_ms", "cls", "kb"):
+            for worst in (False, True):
+                row = seen(worst=worst, **{key: [0.0, None, 0.0]})
+                self.assertEqual(row["verdict"], "NO VERDICT", (key, worst))
+                self.assertIn("in 1 of 3 visits", " ".join(row["doubts"]))
+
+    def test_the_rows_say_which_number_was_judged(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            perf_check.say_page(seen(worst=True, lcp_ms=[300, 900, 300]))
+        self.assertRegex(out.getvalue(), r"lcp +300 ms")
+        self.assertIn("judged on the worst of 3 visits: lcp 900 ms, cls 0.000, size 100 KB", out.getvalue())
+
+
+def heavy(**visit) -> list[dict]:
+    """Three visits as load() gives them, the second with these numbers."""
+    good = {"ttfb_ms": 10, "lcp_ms": 300, "cls": 0.0, "requests": 5, "cached": 0, "kb": 100}
+    return [{**good, **(visit if n == 1 else {}), "why": "", "silent": False, "doubts": [], "notes": [], "stop": False}
+            for n in range(3)]
+
+
+def stand_in_browser() -> types.SimpleNamespace:
+    context = types.SimpleNamespace(add_init_script=lambda script: None, close=lambda: None)
+    chromium = types.SimpleNamespace(version="1.0", new_context=lambda **kw: context)
+    return types.SimpleNamespace(why="", close=lambda: None, chromium=chromium)
+
+
+class WorstRun(Bench):
+    """The whole command, with the visits given instead of a browser, so that CI runs it too."""
+
+    def measured(self, visits: list[dict], *argv: str) -> tuple[int, str]:
+        browser = stand_in_browser()
+        given = iter(visits * len(perf_check.DEVICES))
+        with Server({"/healthz": healthy()}) as s, mock.patch.object(perf_check, "Browser", lambda block: browser), \
+                mock.patch.object(perf_check, "load", lambda *a: dict(next(given))):
+            return self.run_app("--rounds", "3", *argv, base=s.base, health="/healthz", marker=MARK, pages=["/"])
+
+    def test_exit_code_and_what_is_recorded(self) -> None:
+        for visits in (heavy(lcp_ms=9000), heavy(kb=5000)):
+            code, out = self.measured(visits)
+            self.assertEqual(code, 0, out)
+            self.assertIn("note: ", out)
+            self.assertNotIn("judged on the worst", out)
+            code, out = self.measured(visits, "--worst")
+            self.assertEqual(code, 1, out)
+            self.assertIn("judged on the worst of 3 visits", out)
+        plain, strict = self.saved()[:2]
+        self.assertEqual((plain["judged"], strict["judged"]), ("median", "worst"))
+        self.assertEqual(plain["settings"], strict["settings"])
+        self.assertEqual(plain["measures"], 1)
+
+    def test_a_missing_number(self) -> None:
+        for argv in ((), ("--worst",)):
+            self.assertEqual(self.measured(heavy(lcp_ms=None), *argv)[0], 2)
+
+    def test_the_last_run_is_judged_the_same_way_as_this_one(self) -> None:
+        visits = heavy(lcp_ms=9000)
+        app = {"base": "http://192.0.2.1", "marker": MARK, "pages": ["/"]}
+        folder = self.runs / "example-app"
+        folder.mkdir(parents=True)
+        for argv, verdict, other in ((("--worst",), "OVER", "median"), ((), "pass", "worst")):
+            for old in folder.glob("*.json"):
+                old.unlink()
+            options = perf_check.options(["x", *QUICK, "--rounds", "3"])
+            before = perf_check.new_run("example-app", "base", app["base"], app, options, True)
+            before.update(complete=True, judged=other, pages=[
+                perf_check.page_row("/", d[0], "first", visits, 3, worst=other == "worst") for d in perf_check.DEVICES])
+            (folder / "before.json").write_text(json.dumps(before))
+            browser, given = stand_in_browser(), iter(visits * len(perf_check.DEVICES))
+            with mock.patch.object(perf_check, "Browser", lambda block: browser), \
+                    mock.patch.object(perf_check, "load", lambda *a: dict(next(given))):
+                _, out = self.run_app("--rounds", "3", *argv, **app)
+            compared = out[out.index("compared with"):]
+            self.assertIn(f"the earlier run was judged on the {other}", compared)
+            self.assertIn(verdict, compared)
+            self.assertNotIn("pass -> OVER", compared)
+            self.assertNotIn("OVER -> pass", compared)
+
+    def test_no_browser_and_no_pages(self) -> None:
+        with Server({"/healthz": healthy(), "/api/items": (200, [1], {}), "/": page("home")}) as s:
+            code, out = self.run_app("--worst", "--no-browser", base=s.base, health="/healthz", marker=MARK, pages=["/"])
+            self.assertEqual(code, 2, out)
+            self.assertEqual({r["verdict"] for r in self.saved()[0]["pages"]}, {"NOT MEASURED"})
+            code, out = self.run_app("--worst", base=s.base, health="/healthz", api=["/api/items"])
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("worst visit", out)
+
+    def test_an_api_route_stays_on_its_median(self) -> None:
+        def slow_once(base, path, *args):
+            return {**timed(100), "path": path, "p95_ms": 900, "max_ms": 900, "kb": 1, "silent": False, "cache": {}}
+
+        with mock.patch.object(perf_check, "time_route", slow_once):
+            for argv in ((), ("--worst",)):
+                code, out = self.run_app(*argv, base="http://192.0.2.1", api=["/api/items"])
+                self.assertEqual(code, 0, out)
+        self.assertEqual({r["api"][0]["verdict"] for r in self.saved()}, {"pass"})
+
+
 class Compare(Bench):
-    def runs_of(self, old: dict, new: dict, **identity) -> tuple[int, str]:
+    def runs_of(self, old: dict, new: dict, *argv: str, **identity) -> tuple[int, str]:
         paths = []
         for name, row in (("old", old), ("new", new)):
             saved = perf_check.new_run("example-app", "base", "https://app.example.com", {}, perf_check.options(["x"]), True)
             saved.update(commit=HEAD if name == "old" else NEXT, complete=True, pages=[row], **(identity if name == "new" else {}))
             paths.append(self.dir / f"{name}.json")
+            if name == "old":
+                del saved["judged"]  # as a run saved before there was such a field
             paths[-1].write_text(json.dumps(saved))
-        code, out, _ = run("--compare", *map(str, paths))
+        code, out, err = run("--compare", *map(str, paths), *argv)
+        self.assertNotIn("Traceback", err)
         return code, out
+
+    def test_both_runs_are_judged_again_on_the_worst_visit(self) -> None:
+        for key, values in (("lcp_ms", [300, 9000, 300]), ("kb", [100, 5000, 100])):
+            old, new = seen(**{key: values}), seen()
+            code, out = self.runs_of(old, new)
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("OVER", out)
+            code, out = self.runs_of(old, new, "--worst")
+            self.assertEqual(code, 0, out)
+            self.assertIn("OVER -> pass", out)
+            self.assertIn("judged on the worst visit", out)
+            code, out = self.runs_of(new, old, "--worst")
+            self.assertEqual(code, 1, out)
+            self.assertIn("pass -> OVER", out)
+
+    def test_a_new_run_judged_on_the_worst_visit_judges_the_old_one_so_too(self) -> None:
+        visits = [300, 9000, 300]
+        code, out = self.runs_of(seen(lcp_ms=visits), seen(worst=True, lcp_ms=visits), judged="worst")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("pass -> OVER", out)
+        self.assertIn("the earlier run was judged on the median", out)
+
+    def test_a_missing_number_on_the_worst_visit(self) -> None:
+        for gap in ({"lcp_ms": [300, None, 300]}, {"kb": [100, None, 100]}, {"cls": None}):
+            code, out = self.runs_of(seen(), seen(**gap), "--worst")
+            self.assertEqual(code, 2, out)
+            self.assertIn("NO VERDICT", out)
+
+    def test_judging_again_keeps_what_the_row_said(self) -> None:
+        doubted = seen()
+        doubted["doubts"], doubted["verdict"] = ["1 of its requests failed"], "NO VERDICT"
+        code, out = self.runs_of(seen(), doubted, "--worst")
+        self.assertEqual(code, 2, out)
+        self.assertIn("in doubt: 1 of its requests failed", out)
+        self.assertIn("pass -> NO VERDICT", out)
+        failed = perf_check.failed_page("/", "desktop", "first", "HTTP 500")
+        code, out = self.runs_of(seen(), failed, "--worst")
+        self.assertEqual(code, 2)
+        self.assertIn("now: not measured: HTTP 500", out)
+        row = {**seen(lcp_ms=[300, 9000, 300]), "doubts": ["kept"]}
+        row["notes"].append("landed on /home")
+        run_ = {"pages": [row]}
+        perf_check.judge_again(run_, True)
+        self.assertEqual((row["doubts"], row["notes"], row["verdict"]), (["kept"], ["landed on /home"], "OVER"))
+        perf_check.judge_again(run_, False)
+        self.assertEqual((row["over"], row["verdict"]), ([], "NO VERDICT"))
+        self.assertEqual(len(row["notes"]), 2)
+
+    def test_a_row_with_no_visits_or_odd_ones_is_never_a_pass(self) -> None:
+        without = {k: v for k, v in seen().items() if k != "visits"}
+        good = seen()["visits"][0]
+        odd = [without] + [{**seen(), "visits": v} for v in (None, 5, "three", [], [None], ["x"], [good, {}],
+                [{**good, "lcp_ms": "slow"}], [{**good, "kb": float("nan")}], [{**good, "cls": True}],
+                [{**good, "lcp_ms": [1]}], [{**good, "why": "HTTP 500"}])]
+        odd += [{**seen(), "lcp_ms": "slow"}, {**seen(), "kb": None}, {**seen(), "doubts": None},
+                {**without, "verdict": "NO VERDICT"}, {**seen(), "verdict": "NOT MEASURED"}]
+        for row in odd:
+            code, out = self.runs_of(seen(), row, "--worst")
+            self.assertEqual(code, 2, (row, out))
+            self.assertIn("NO VERDICT", out)
+        # A median over the limit is still over without the visits.
+        code, out = self.runs_of(seen(), {**without, "lcp_ms": 9000}, "--worst")
+        self.assertIn("pass -> OVER", out)
+
+    def test_an_old_run_without_visits_still_compares_on_the_median(self) -> None:
+        without = {k: v for k, v in seen().items() if k != "visits"}
+        self.assertEqual(self.runs_of(without, without)[0], 0)
 
     def test_two_runs(self) -> None:
         code, out = self.runs_of(seen(cls=0.31, kb=900), seen(cls=0.02, kb=880))
@@ -1023,6 +1220,21 @@ class RepeatVisits(Bench):
             self.assertIn("add it to the config as internal", out)
             _, out = self.run_app("--address", "internal", base=outside.base, internal=inside.base, **app)
         self.assertIn("Nothing worth fixing", out)
+
+    def test_one_heavy_visit_fails_only_when_judged_on_the_worst(self) -> None:
+        def blob(handler):
+            heavy_one = s.paths().count("/blob") % 3 == 2
+            return 200, b"x" * (3_000_000 if heavy_one else 1000), {"Cache-Control": "no-store"}
+
+        routes = {"/healthz": healthy(), "/": page("<script>fetch('/blob').then(r=>r.arrayBuffer())</script>"), "/blob": blob}
+        app = {"health": "/healthz", "marker": MARK, "pages": ["/"]}
+        with Server(routes) as s, mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):
+            code, out = self.run_app("--rounds", "3", base=s.base, **app)
+            self.assertEqual(code, 0, out)
+            self.assertIn("over the size limit in 1 of 3 visits", out)
+            code, out = self.run_app("--rounds", "3", "--worst", base=s.base, **app)
+        self.assertEqual(code, 1, out)
+        self.assertIn("KB for a first visit (limit 2048), in the worst of 3 visits", out)
 
     def test_no_repeat_visit_after_a_first_that_failed(self) -> None:
         with Server({"/healthz": healthy(), "/": (503, "down", {})}) as s:

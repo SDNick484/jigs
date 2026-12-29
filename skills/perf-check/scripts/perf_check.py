@@ -2,8 +2,8 @@
 r"""Measure a live web app from outside, read only, and compare with the last run.
 
 Usage: perf_check.py APP [APP ...] [--config PATH] [--runs DIR] [--detail] [--only PATH ...] [--address base|internal]
-                     [--scratch URL] [--no-browser] [--rounds N] [--repeats N] [--samples N] [waits, see --help]
-       perf_check.py --compare OLD.json NEW.json
+                     [--scratch URL] [--no-browser] [--worst] [--rounds N] [--repeats N] [--samples N] [waits, see --help]
+       perf_check.py --compare OLD.json NEW.json [--worst]
 
 APP is a name in the config (default ~/.config/perf-check/config.json; its shape is in
 references/config.example.json). One app at a time, and nothing in parallel: loads that compete change the numbers.
@@ -17,6 +17,10 @@ Pages, on desktop and on a simulated 4G phone with a slower CPU: --rounds first 
 every page is listed as not measured, with the reason. Requests, bytes, and cache headers come from the browser's
 network events, not from the page. `cls` is the total of ALL layout-shift entries, in the worst visit: whether a shift
 happens depends on what arrives first, so a visit without one proves nothing. The other numbers are medians.
+
+--worst, to accept a fix, judges a page row on its worst visit for largest paint and for the size of a first visit too. The
+medians are still what is printed and saved; the worst numbers are said beside them. API routes stay on the median. Two runs
+are always compared judged the same way, as the newer one was (or on the worst, with --worst), from the visits each saved.
 
 Three config keys set aside what is not the page's fault, and each use of one is a note on its row: `ignore_writes` (exact
 paths whose stopped writes do not matter), `expected` (exact path to the failing status it rightly gives a signed-out
@@ -76,6 +80,8 @@ USAGE = 64
 # Raise this when a change here makes the same page give another number. Runs with different values are not compared.
 MEASURES = 1
 LIMITS = {"cls": 0.1, "lcp_ms": 2500, "above_health_ms": 200, "first_kb": 2048}
+# The notes on a visit over a limit that the median hides. judge_page knows its own notes by these, in a saved row too.
+PAINT_NOTE, SIZE_NOTE = "largest paint was over the limit", "a first visit was over the size limit"
 CONFIG_KEYS = {"base", "internal", "repo", "health", "marker", "pages", "api", "ignore_writes", "expected", "block_hosts"}
 CDN_ANALYTICS = "/cdn-cgi/rum"  # where a CDN's own script, added to the page on its way out, posts what it timed
 # What a run is: only runs that agree on all of it are compared.
@@ -254,8 +260,10 @@ def nearest_rank(values: list[float], percent: float) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
 
-def page_row(path: str, device: str, visit: str, visits: list[dict[str, Any]], asked: int) -> dict[str, Any]:
-    """One row from the visits of one kind. Medians, with every gap in them written down as a doubt."""
+def page_row(path: str, device: str, visit: str, visits: list[dict[str, Any]], asked: int,
+             worst: bool = False) -> dict[str, Any]:
+    """One row from the visits of one kind: medians (the worst for layout shift), judged by judge_page. worst: judged on
+    the worst visit."""
     row = new_row(path=path, device=device, visit=visit, landed=visits[0].get("landed", ""))
     n = len(visits)
     failed = next((v for v in visits if v["why"]), None)
@@ -269,23 +277,77 @@ def page_row(path: str, device: str, visit: str, visits: list[dict[str, Any]], a
             row[key] = list(dict.fromkeys(text for v in visits for text in v[key]))
         if n < asked:
             row["doubts"].append(f"{n} of {asked} visits")
-        for key, label in (("lcp_ms", "largest paint"), ("cls", "layout shift")):
-            gaps = sum(v[key] is None for v in visits)
-            if gaps:
-                row["doubts"].append(f"the browser reported no {label}" + (f" in {gaps} of {n} visits" if n > 1 else ""))
-        slow = [v["lcp_ms"] for v in visits if (v["lcp_ms"] or 0) > LIMITS["lcp_ms"]]
-        if slow and row["lcp_ms"] <= LIMITS["lcp_ms"]:
-            row["notes"].append(f"largest paint was over the limit in {len(slow)} of {n} visits, at most {number('lcp_ms', max(slow))}")
-    over = [f"{label} {number(key, row[key])} (limit {number(key, LIMITS[key])})"
-            + (f", in the worst of {n} visits" if key == "cls" and n > 1 else "")
-            for key, label in (("cls", "layout shift"), ("lcp_ms", "largest paint")) if (row[key] or 0) > LIMITS[key]]
-    if visit == "first" and (row["kb"] or 0) > LIMITS["first_kb"]:
-        over.append(f"{row['kb']:.0f} KB for a first visit (limit {LIMITS['first_kb']})")
-    if visit == "repeat" and (row["kb"] or 0) > LIMITS["first_kb"]:
-        row["notes"].append(f"{row['kb']:.0f} KB again on a repeat visit: the size limit is for a first one, but the cache saved little")
     row["visits"] = [{k: v.get(k) for k in (*METRICS, "why")} for v in visits]
-    grade(row, over)
+    judge_page(row, worst)
     return row
+
+
+def add_once(texts: list[str], text: str) -> None:
+    if text not in texts:
+        texts.append(text)
+
+
+def judge_page(row: dict[str, Any], worst: bool = False) -> None:
+    """Judge a page row, as just measured or as read from a saved run. Its why, its doubts, and the notes of its visits
+    stay; `over`, the verdict, and the notes that depend on the judge are made again. A gap in the visits is a doubt.
+    worst: each number is the worst visit's, and `worst` in the row holds them; the row's own fields keep the medians."""
+    row.pop("worst", None)
+    row["notes"] = [t for t in row["notes"] if not t.startswith((PAINT_NOTE, SIZE_NOTE))]
+    if row["why"]:
+        grade(row, [])
+        return
+    visits = row["visits"] if isinstance(row.get("visits"), list) else []
+    n, first = len(visits), row.get("visit") != "repeat"
+    if worst and not n:
+        add_once(row["doubts"], "its single visits are not saved, so the worst one is not known")
+    each, judged = {}, {}
+    for key, label in (("lcp_ms", "largest paint"), ("cls", "layout shift"), ("kb", "size")):
+        each[key] = [v[key] if isinstance(v, dict) and not v.get("why") and is_number(v.get(key)) else None for v in visits]
+        field = row[key] = row.get(key) if is_number(row.get(key)) else None
+        if gaps := each[key].count(None):
+            add_once(row["doubts"], f"the browser reported no {label}" + (f" in {gaps} of {n} visits" if n > 1 else ""))
+        elif field is None:
+            add_once(row["doubts"], f"the browser reported no {label}")
+        # The row's own number counts too: over on the median can never be within the limit on the worst.
+        judged[key] = max((v for v in (*each[key], field) if v is not None), default=None) if worst else field
+    of_worst = f", in the worst of {n} visits" if n > 1 else ""
+    over = [f"{label} {number(key, judged[key])} (limit {number(key, LIMITS[key])})" + (of_worst if worst or key == "cls" else "")
+            for key, label in (("cls", "layout shift"), ("lcp_ms", "largest paint")) if (judged[key] or 0) > LIMITS[key]]
+    if first and (judged["kb"] or 0) > LIMITS["first_kb"]:
+        over.append(f"{judged['kb']:.0f} KB for a first visit (limit {LIMITS['first_kb']})" + (of_worst if worst else ""))
+    if not worst:  # one visit over that the median hides
+        for key, limit, note, applies in (("lcp_ms", LIMITS["lcp_ms"], PAINT_NOTE, True),
+                                          ("kb", LIMITS["first_kb"], SIZE_NOTE, first)):
+            high = [v for v in each[key] if v is not None and v > limit]
+            if applies and high and (judged[key] or 0) <= limit:
+                row["notes"].append(f"{note} in {len(high)} of {n} visits, at most {number(key, max(high))}")
+    if not first and (row["kb"] or 0) > LIMITS["first_kb"]:
+        add_once(row["notes"], f"{row['kb']:.0f} KB again on a repeat visit: the size limit is for a first one, "
+                               "but the cache saved little")
+    if worst and n:
+        row["worst"] = {"visits": n, **{k: v for k, v in judged.items() if first or k != "kb"}}
+    grade(row, over)
+
+
+def judged_worst(run: dict[str, Any]) -> bool:
+    """A run saved before there was such a field was judged on the median."""
+    return run.get("judged") == "worst"
+
+
+def judge_again(run: dict[str, Any], worst: bool) -> None:
+    """Judge the page rows of a saved run from what it holds, with no new measurement. A file can be old or changed by
+    hand, so what a row said of itself is kept, and one that was no pass without saying why does not become one."""
+    run["judged"] = "worst" if worst else "median"
+    for row in run["pages"] if isinstance(run["pages"], list) else []:
+        if not isinstance(row, dict):
+            continue
+        lost = [key for key in ("doubts", "notes") if not isinstance(row.get(key), list)]
+        for key in ("doubts", "notes"):
+            row[key] = [] if key in lost else [str(t) for t in row[key]]
+        row["why"] = str(row.get("why") or "")
+        if not row["why"] and not row["doubts"] and ("doubts" in lost or row.get("verdict") not in ("pass", "OVER")):
+            row["doubts"].append("it was saved without a verdict, and without the reason")
+        judge_page(row, worst)
 
 
 def failed_page(path: str, device: str, visit: str, why: str) -> dict[str, Any]:
@@ -319,12 +381,18 @@ def say_api(row: dict[str, Any]) -> None:
     say_reasons(row)
 
 
+SHOWN_WORST = (("lcp", "lcp_ms"), ("cls", "cls"), ("size", "kb"))
+
+
 def say_page(row: dict[str, Any]) -> None:
     cached = f" ({row['cached']:.0f} from cache)" if row["cached"] else ""
     numbers = "" if row["why"] else (
         f"ttfb {number('ttfb_ms', row['ttfb_ms']):>8}  lcp {number('lcp_ms', row['lcp_ms']):>8}  cls {number('cls', row['cls'])}  "
         f"{row['requests']:4.0f} requests{cached}  {number('kb', row['kb']):>8}  ")
     say(f"  {row['path']:21} {row['device']:9} {row['visit']:7} {numbers}{row['verdict']}")
+    if (judged := row.get("worst")) and judged["visits"] > 1:
+        say(f"      judged on the worst of {judged['visits']} visits: "
+            + ", ".join(f"{label} {number(key, judged[key])}" for label, key in SHOWN_WORST if key in judged))
     say_reasons(row)
 
 
@@ -827,11 +895,11 @@ def measure_page(browser: Any, base: str, path: str, cfg: dict[str, Any], device
                     break
         finally:
             ctx.close()
-    rows = [page_row(path, name, "first", first, opts.rounds)]
+    rows = [page_row(path, name, "first", first, opts.rounds, opts.worst)]
     worst = max(first, key=lambda v: v["cls"] or 0)
     rows[0].update({k: worst.get(k, []) for k in ("shifts", "images")}, files=first[0].get("files", []))
     if repeat:
-        rows.append(page_row(path, name, "repeat", repeat, opts.repeats))
+        rows.append(page_row(path, name, "repeat", repeat, opts.repeats, opts.worst))
     elif opts.repeats:
         why = "the first visit failed" if first[-1]["why"] else "the first visit was cut short"
         rows.append(failed_page(path, name, "repeat", why))
@@ -895,7 +963,7 @@ def new_run(app: str, address: str, url: str, cfg: dict[str, Any], opts: argpars
     if pages and hosts_to_block(cfg):  # it changes the pages' numbers. Only when set, so that older runs still compare
         settings["block_hosts"] = hosts_to_block(cfg)
     return {"app": app, "address": address, "url": url, "settings": settings, "parts": "api and pages" if pages else "api",
-            "measures": MEASURES, "repo": cfg.get("repo"), "taken_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "measures": MEASURES, "judged": "worst" if opts.worst else "median", "repo": cfg.get("repo"), "taken_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "commit": None, "browser": None, "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores",
             "complete": False, "seconds": None, "doubts": [], "notes": [], "left_out": [],
             "health": None, "api": [], "pages": []}
@@ -1053,6 +1121,8 @@ def say_summary(run: dict[str, Any]) -> None:
         f"{verdicts.count('NOT MEASURED')} not measured, {verdicts.count('pass')} passed (limits: layout shift {LIMITS['cls']}, "
         f"largest paint {LIMITS['lcp_ms']} ms, API median {LIMITS['above_health_ms']} ms above the health route, "
         f"first visit {LIMITS['first_kb']} KB)")
+    if judged_worst(run) and run["pages"]:
+        say("  pages are judged on the worst visit, and API routes on the median")
     for label, texts in (("doubt", run["doubts"]), ("note", run["notes"])):
         for text in texts:
             say(f"  {label}: {text}")
@@ -1098,11 +1168,22 @@ def differences(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     return [label for key, label in IDENTITY.items() if old[key] != new[key]]
 
 
-def compare(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    """Print old against new, row by row. True when every row had full numbers on both sides."""
+def compare(old: dict[str, Any], new: dict[str, Any], worst: bool = False) -> bool:
+    """Print old against new, row by row. True when every row had full numbers on both sides. Both are judged the same
+    way, on the worst visit if `worst` or if the new run was, or a changed verdict could be the change of judge alone."""
     a, b = (r["commit"][:7] if r["commit"] else "unknown" for r in (old, new))
     say(f"  compared with {old['taken_at'][:19]}Z, commit {a} -> {b}"
         + (" (the same commit: a difference is noise, data, or a change that is not committed)" if a == b != "unknown" else ""))
+    worst = worst or judged_worst(new)
+    for label, run in (("earlier", old), ("this", new)):
+        was_worst = judged_worst(run)
+        if was_worst != worst:
+            say(f"    the {label} run was judged on the {'worst visit' if was_worst else 'median'}, and is judged again "
+                f"on the {'worst visit' if worst else 'median'}")
+        if was_worst or worst:  # also a run already judged so: its visits are what count, not what the file says of them
+            judge_again(run, worst)
+    if worst and new["pages"]:
+        say("    pages are judged on the worst visit, and API routes on the median")
     whole = True
     for label, run in (("earlier", old), ("this", new)):
         for text in run.get("doubts", []) + ([] if run["complete"] else ["it stopped early"]):
@@ -1133,6 +1214,11 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> bool:
             ("lcp", "lcp_ms"), ("cls", "cls"), ("requests", "requests"), ("size", "kb"))
         say(f"    {name}  " + "  ".join(f"{label} {bare(k, was[k], now[k])} -> {number(k, now[k])}" for label, k in fields)
             + f"  {was['verdict']}" + (f" -> {now['verdict']}" if was["verdict"] != now["verdict"] else ""))
+        if worst and ("worst" in was or "worst" in now):
+            before_worst, after_worst = was.get("worst", {}), now.get("worst", {})
+            say("      judged on the worst visit: " + "  ".join(
+                f"{label} {bare(k, before_worst.get(k), after_worst.get(k))} -> {number(k, after_worst.get(k))}"
+                for label, k in SHOWN_WORST if k in before_worst or k in after_worst))
         for when, r in (("earlier", was), ("now", now)):
             for doubt in r["doubts"]:
                 whole = False
@@ -1296,6 +1382,9 @@ def options(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--config", type=Path, default=config, metavar="PATH")
     ap.add_argument("--runs", type=Path, default=state, metavar="DIR", help="where runs are saved")
     ap.add_argument("--compare", nargs=2, type=Path, metavar=("OLD", "NEW"), help="compare two saved runs, and measure nothing")
+    ap.add_argument("--worst", action="store_true",
+                    help="judge pages on their worst visit, not the median (API routes stay on the median); with --compare, "
+                         "judge both saved runs so")
     ap.add_argument("--detail", action="store_true", help="list the shifting elements and the oversized images")
     ap.add_argument("--only", action="append", default=[], metavar="PATH", help="measure only this page or route (repeatable)")
     ap.add_argument("--address", choices=("base", "internal"), help="measure this address only, pages included")
@@ -1325,7 +1414,7 @@ def options(argv: list[str]) -> argparse.Namespace:
     return opts
 
 
-def compare_files(old_path: Path, new_path: Path) -> int:
+def compare_files(old_path: Path, new_path: Path, worst: bool = False) -> int:
     old, new = read_run(old_path), read_run(new_path)
     for path, run in ((old_path, old), (new_path, new)):
         if run is None:
@@ -1333,7 +1422,7 @@ def compare_files(old_path: Path, new_path: Path) -> int:
     if differs := differences(old, new):
         say(f"NOT COMPARED: the two runs have a different {', '.join(differs)}")
         return 2
-    return 2 if not compare(old, new) else 1 if any(r["over"] for r in all_rows(new)) else 0
+    return 2 if not compare(old, new, worst) else 1 if any(r["over"] for r in all_rows(new)) else 0
 
 
 def run_apps(opts: argparse.Namespace) -> int:
@@ -1382,7 +1471,7 @@ def run_apps(opts: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     try:
         opts = options(sys.argv[1:] if argv is None else argv)
-        return compare_files(*opts.compare) if opts.compare else run_apps(opts)
+        return compare_files(*opts.compare, opts.worst) if opts.compare else run_apps(opts)
     except SystemExit as e:
         return 0 if e.code == 0 else USAGE
     except Usage as e:

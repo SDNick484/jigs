@@ -68,6 +68,8 @@ Exit code: 0 everything measured and within the limits, 1 something over, 2 some
 
 A run that left something in the config out (`--only`, or the internal address, which gets the API routes alone by default) lists what, and never says that nothing is worth fixing.
 
+`--worst` judges every page on its worst visit (step 3), and so does `--compare OLD.json NEW.json --worst`, which judges two saved runs again from the visits they hold, with no new measurement. It is not one of the settings: a run judged one way is compared with a run judged the other, both judged as the newer one was. A run saved before the flag existed was judged on the median.
+
 Each run is saved, with its commit and settings, under `~/.local/state/perf-check/`, and compared with the last run of the same app, address, and settings. `--compare OLD.json NEW.json` compares two you name, and refuses two that differ in any of those. The list in `block_hosts` is one of the settings, since it changes the numbers.
 
 ## 3. Triage
@@ -80,6 +82,11 @@ The limits are fixed, so that two apps, or two months, are judged alike:
 | Largest paint | 2.5 s |
 | API route, median | 200 ms above the health route at the same address |
 | First visit, everything downloaded | 2 MB |
+
+Which visit counts depends on the question:
+
+- **To find problems**, run without the flag. Largest paint and the size of a first visit are judged on the median of the visits, so that one unlucky visit is not a finding, and layout shift on the worst. A `note:` says when a visit was over a limit that the median was within.
+- **To accept a fix**, add `--worst`: largest paint and the size of a first visit are judged on the worst visit too, so the fix holds on every visit measured. API routes stay on the median. The numbers printed and saved are still the medians; a `judged on the worst` line gives the others, and an `over:` line says `in the worst of 3 visits`.
 
 The health route does almost no work, so its time is the network's; what a route takes above it is the server's. Report what passed as well as what did not. If nothing is over and nothing is in doubt, say "Nothing worth fixing", give the numbers, and stop here.
 
@@ -107,7 +114,7 @@ Show the owner every draft, and file only the ones approved. Before showing one,
 
 ## 7. Check again after the deploy
 
-"Check X again after the fix" starts here. Confirm the running commit first (`deploy_state.py HEALTH_URL --expect SHA`): numbers from the old version prove nothing. Then run step 2 with the same settings, and compare with the issue's target, not only with the last run. If the target was missed, say so, and go back to step 4 with the new numbers.
+"Check X again after the fix" starts here. Confirm the running commit first (`deploy_state.py HEALTH_URL --expect SHA`): numbers from the old version prove nothing. Then run step 2 with the same settings and `--worst`, and compare with the issue's target, not only with the last run: for a page, the worst visit has to meet it (an API route stays on the median). If the target was missed, say so, and go back to step 4 with the new numbers.
 
 If a fault in the script or the config made an earlier number wrong, correct it where it was reported, and say so.
 
