@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Refuse the shell commands that issue-queue's rules say a run never makes, before they run.
+"""Refuse the shell commands that issue-queue's rules, and sibling-sweep's about merging, say a run
+never makes, before they run.
 
 A Claude Code PreToolUse hook for the Bash tool (hooks/hooks.json). It reads the hook's JSON on
 stdin, and prints a decision only when a rule applies; otherwise it prints nothing and the call
@@ -29,6 +30,11 @@ its `.worktrees/`.
   - pushing a tag, or creating a release
   - the same things through `gh api`: a merge, a write to the default branch, a tag, a release
 
+One of them holds during a sweep over several repositories too: merging a pull request by hand
+(sibling-sweep's own scripts/merge_pr.py does it, when the owner chose that). A sweep is recognised
+by the `.sweep/` folder it makes beside its checkouts: in the folder the command runs in, or in one
+above it. A merge run from anywhere else is not seen as the sweep's, and is allowed.
+
 What it is not: a sandbox. It reads the command as text: quotes, comments, line ends, loops,
 subshells and `$(...)`, `cd DIR`, `git -C DIR`, `bash -c '...'`, and wrappers such as `timeout`. It
 misses what it cannot work out from that (a name or folder held in a variable, a command built by
@@ -51,7 +57,8 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import NamedTuple
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "skills" / "issue-queue" / "scripts"
+SKILLS = Path(__file__).resolve().parent.parent / "skills"
+SCRIPTS = SKILLS / "issue-queue" / "scripts"
 Verdict = tuple[str, str]  # ("deny" | "ask", reason)
 
 IN_RUN = (
@@ -67,6 +74,14 @@ MERGE = (
     "jigs guard: a queue run merges only through merge_pr.py, and only when the owner chose at"
     " the start to have green pull requests merged:\n"
     f"  python3 {SCRIPTS / 'merge_pr.py'} OWNER/REPO PR --head BRANCH [--apply]\n"
+)
+SWEEP_MERGE = (
+    "jigs guard: a sweep merges only through merge_pr.py, and only when the owner chose for this"
+    " sweep to have its pull requests merged:\n"
+    f"  python3 {SKILLS / 'sibling-sweep' / 'scripts' / 'merge_pr.py'} OWNER/REPO PR --head BRANCH"
+    " --at SHA --method squash,merge,rebase [--apply]\n"
+    " (A sweep is in progress here: there is a .sweep/ folder in this folder or in one above it."
+    " The owner can turn this guard off with JIGS_GUARD=off.)"
 )
 HOOKS = (
     "jigs guard: --no-verify or a changed core.hooksPath goes around the repository's hooks, and"
@@ -135,6 +150,18 @@ def in_run(cwd: str) -> bool:
         return False
     common, top = out.split("\n", 1)
     return Path(top, ".queue").is_dir() or any(Path(common).parent.glob(".worktrees/*/.queue"))
+
+
+def in_sweep(cwd: str) -> bool:
+    folder = Path(nearest(cwd))
+    return any((above / ".sweep").is_dir() for above in (folder, *folder.parents))
+
+
+def merge_verdict(cwd: str) -> Verdict | None:
+    """For a command that merges a pull request by hand."""
+    if in_run(cwd):
+        return "deny", MERGE + IN_RUN
+    return ("deny", SWEEP_MERGE) if in_sweep(cwd) else None
 
 
 def default_branch(cwd: str, slug: str | None = None) -> str | None:
@@ -606,7 +633,7 @@ def gh_rule(args: list[str], cwd: str) -> Verdict | None:
         opts, _ = options(args, PR_EDIT_VALUED)
         return base_verdict(first(opts, "--base", "-B"), first(opts, "--repo", "-R"), cwd, moving=True)
     if (group, verb) == ("pr", "merge"):
-        return ("deny", MERGE + IN_RUN) if in_run(cwd) else None
+        return merge_verdict(cwd)
     if group == "release" and (verb == "create" or verb == "edit" and "--draft=false" in args):
         return ("deny", TAG + IN_RUN) if in_run(cwd) else None
     return api_rule(args, cwd) if group == "api" else None
@@ -625,6 +652,8 @@ def api_rule(args: list[str], cwd: str) -> Verdict | None:
     if endpoint in ("graphql", "api/graphql"):
         query = fields.get("query", "") if re.search(r"\bmutation\b", fields.get("query", "")) else ""
         said = next((reason for pattern, reason in MUTATIONS if pattern.search(query)), None)
+        if said == MERGE:
+            return merge_verdict(cwd)
         return ("deny", said + IN_RUN) if said and in_run(cwd) else None
     found = re.fullmatch(API_REPO + r"/(.+)", endpoint)
     if not found:
@@ -636,11 +665,14 @@ def api_rule(args: list[str], cwd: str) -> Verdict | None:
         return ("deny", OPEN + IN_RUN) if in_run(cwd) else None if unknown else base_verdict(fields.get("base"), slug, cwd)
     if re.fullmatch(r"pulls/[^/]+", path) and method == "PATCH":
         return None if unknown else base_verdict(fields.get("base"), slug, cwd, moving=True)
-    if not in_run(cwd):
+    merges = path == "merges" or bool(re.fullmatch(r"pulls/[^/]+/merge", path))
+    if not in_run(cwd) and not (merges and in_sweep(cwd)):
         return None
     if ("--input" in opts or any(a.startswith("$") for a in args)) and path != "releases" and not path.endswith("/merge"):
         fields = {"branch": "$", "base": "$", "ref": "$", **fields}  # they are in a file, unread
     reason = api_write(method, path, fields, None if unknown else slug, cwd)
+    if reason == MERGE:
+        return merge_verdict(cwd)
     return ("deny", reason + IN_RUN) if reason else None
 
 

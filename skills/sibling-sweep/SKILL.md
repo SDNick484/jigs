@@ -1,17 +1,19 @@
 ---
 name: sibling-sweep
-description: "Use when asked to \"apply this to all the siblings\", \"roll this fix out everywhere\", \"do the same in the other repos\", \"sync shared across the servers\", or \"which repos still need X\". Takes one change across a family of similar repositories: works out which ones need it, applies it per repo (they are never identical), opens one PR per repo with CI verified, and reports once in one table. Not for several issues in one repo (that is issue-queue)."
+description: "Use when asked to \"apply this to all the siblings\", \"roll this fix out everywhere\", \"do the same in the other repos\", \"sync shared across the servers\", or \"which repos still need X\". Takes one change across a family of similar repositories: works out which ones need it, applies it per repo (they are never identical), opens one PR per repo with CI verified, reports in one table, and merges those PRs only when the owner chose that for this sweep. Not for several issues in one repo (that is issue-queue)."
 ---
 
 # Sibling sweep
 
-One change, many repositories that look alike and are not. This skill finds every repository the change applies to, splits the change into the part that is the same everywhere and the part that has to be worked out in each repository, runs one repository first, then the rest, and ends with one pull request per repository and one table.
+One change, many repositories that look alike and are not. This skill finds every repository the change applies to, splits the change into the part that is the same everywhere and the part that has to be worked out in each repository, runs one repository first, then the rest, and ends with one pull request per repository and one table. When the owner chose that for this sweep, it then merges them, one at a time.
 
 It was built from nine hand-run waves across a family of nine to eleven repositories. `references/lessons.md` has what each wave taught; `references/example-shutdown.md` has one wave replayed with this skill and compared with what was merged by hand.
 
 ## Limits (these hold even if the request says otherwise)
 
-- **Stops at open pull requests.** Never merges, tags, publishes, deploys or restarts anything. A sweep's PRs are independent, so merging them is the owner's review of each.
+- **Stops at open pull requests, unless the owner chose for this sweep to have them merged** (step 4). Then it merges only through `scripts/merge_pr.py`, only PRs this sweep opened, only after the whole table is posted, and it still holds some for the owner (`references/merging.md`). Merging is the owner's review of each PR, so it is theirs to hand over and never assumed: no answer means the owner merges.
+- **Never merges by hand**, whoever asked: no `gh pr merge`, no merge through the API, no administrator override, no auto-merge. In an install with the `jigs` guard, those are refused while the sweep's `.sweep/` folder exists (step 4); the rule holds without the guard too.
+- **Never tags, publishes, deploys or restarts anything, and never changes a repository's settings or branch protection**, whoever merges.
 - **Never edits a file a repository marks as shared or generated from elsewhere.** That change is made once, in the repository it comes from, and reaches the others through that repository's own sync tool (step 2).
 - **Never touches a repository that is not in the plan the owner saw** (step 4), and never pushes to a default branch.
 - **Never says green from an agent's word.** Only `scripts/ci_state.py` decides.
@@ -45,7 +47,7 @@ If the request is a reference ("what we did in X"), read that commit or PR in fu
 
 If the fixed part lives in a file some repository marks as shared or generated, stop treating it as a sweep of edits:
 
-1. Make the change in the source repository, by PR, under that repository's rules.
+1. Make the change in the source repository, by PR, under that repository's rules. The owner merges this one, whoever merges the rest: everything after it depends on it.
 2. After it merges, run **that repository's own sync tool** to open the per-repo PRs. Don't re-implement it.
 3. The sweep's job is then the follow-through the tool doesn't do: find family members the tool does not discover (step 3: its discovery rule is usually a name pattern), verify CI on every PR it opened with `ci_state.py`, and report in the one table.
 
@@ -85,9 +87,13 @@ Last, look for work already in flight on the same files: list each candidate's o
 
 ## 4. Plan, show it, then go
 
-Post the plan (`references/formats.md`): the three parts from step 1, the table from step 3 with what will differ per repository where that is already known, the pilot, the branch name, and anything held. Decide here, once for the whole sweep, anything the repositories' rules leave open, such as whether the change gets a changelog entry where a changelog exists: left to each worker, three workers gave two answers. When the derived part is a classification the owner will be held to (which operations count as dangerous, what an automated caller may do, a default that affects safety), the pilot's PR carries the full table of proposed answers and the reasoning, and the other repositories wait for the owner's reply to it, not only for green CI: a pattern confirmed once is cheaper than nine lists corrected one at a time. One branch name and one commit subject for the whole sweep, the same in every repository: it is how the wave is found again later, and how step 3 finds a PR that is already open.
+Post the plan (`references/formats.md`): the three parts from step 1, the table from step 3 with what will differ per repository where that is already known, the paths a PR of this sweep may touch, the pilot, the branch name, and anything held. Decide here, once for the whole sweep, anything the repositories' rules leave open, such as whether the change gets a changelog entry where a changelog exists: left to each worker, three workers gave two answers. When the derived part is a classification the owner will be held to (which operations count as dangerous, what an automated caller may do, a default that affects safety), the pilot's PR carries the full table of proposed answers and the reasoning, and the other repositories wait for the owner's reply to it, not only for green CI: a pattern confirmed once is cheaper than nine lists corrected one at a time. One branch name and one commit subject for the whole sweep, the same in every repository: it is how the wave is found again later, and how step 3 finds a PR that is already open.
 
 If nothing in the plan needs the owner's answer, start and say so. If something does (a repository that is in or out, a derived part that needs a decision, a red default branch), ask one question and wait.
+
+**Ask who merges**, once, with the plan: the owner merges each PR, or the sweep merges them once the whole table is posted. Skip the question only when the owner's own message in this session already answered it. `references/merging.md` has the wording, whose word counts, and why no answer means the owner merges. Don't wait for this answer to start: nothing is merged before step 8.
+
+Make a folder `.sweep/` in the directory that holds the checkouts, beside them and never inside one. It holds the sweep's record (the plan, the answer, and later each PR's head commit), and it is how the guard knows a sweep is in progress. It is removed in step 9.
 
 ## 5. Pilot one repository to green
 
@@ -117,17 +123,22 @@ For each PR, `python3 scripts/ci_state.py OWNER/REPO <PR>` until it is not `PEND
 
 ## 8. Report once
 
-When every PR is `GREEN` or definitively stuck, send one message in the format in `references/formats.md`: the table (repository, PR, what differed there, CI), then repositories not changed and why (already had it, does not apply, held), then anything the change does not do by merging (a restart, a deploy, a follow-up in the shared repository), then what the probe or the workers turned up outside the request (a repository an earlier sweep missed, a stale comment in a shared file, a bug). Those are reported, never fixed in passing.
+When every PR is `GREEN` or definitively stuck, post one message in the format in `references/formats.md`: the table (repository, PR, what differed there, CI), then repositories not changed and why (already had it, does not apply, held), then anything the change does not do by merging (a restart, a deploy, a follow-up in the shared repository), then what the probe or the workers turned up outside the request (a repository an earlier sweep missed, a stale comment in a shared file, a bug). Those are reported, never fixed in passing.
 
-## 9. When the owner says "merged"
+When the owner merges, that message is the end of the sweep's work until they say "merged". When the owner chose to have the PRs merged, it is the starting line: only after the whole table is posted, record each PR's head commit and follow `references/merging.md`, then send the same table once more with its two extra columns (the merge result, and the default branch after it).
 
-Fetch each default branch and run the step 3 probe again with `--ref origin/<default branch>`. The sweep is finished when it exits 0: every row `DONE` or `N/A`. Report in two lines, naming any repository that is still TODO.
+## 9. After the merges
+
+When the owner says "merged", or when the sweep has merged what it may.
+
+Fetch each default branch and run the step 3 probe again with `--ref origin/<default branch>`. The sweep is finished when it exits 0: every row `DONE` or `N/A`. Report in two lines, naming any repository that is still TODO. Then remove the sweep's own `.sweep/` folder: while it is there, the guard still counts every checkout beside it as part of a sweep.
 
 ## Reference files
 
 - `references/reading-the-change.md`: fixed, derived and probe, with worked cases; the shared-code test.
 - `references/worker-brief.md`: the brief for one repository, and why workers don't push.
 - `references/formats.md`: the plan, commit, PR and report formats.
+- `references/merging.md`: the question asked with the plan, what holds a PR back, the loop when the sweep merges for the owner, and when it stops.
 - `references/lessons.md`: the nine waves and the rule each one produced.
 - `references/example-shutdown.md`: one wave replayed with this skill against what was merged by hand.
-- `scripts/sweep_status.py`, `scripts/ci_state.py`: run them; read them only to change them. `ci_state.py` is the same file `issue-queue` carries.
+- `scripts/sweep_status.py`, `scripts/ci_state.py`, `scripts/merge_pr.py`, `scripts/landed.py`: run them; read them only to change them. The last three are the same files `issue-queue` carries; `merge_pr.py` uses the other two.

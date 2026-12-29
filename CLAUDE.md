@@ -17,7 +17,8 @@ a procedure that was first done by hand several times, with the lessons that wer
   `claude plugin validate .` is the fuller check where Claude Code is installed.
 - `hooks/hooks.json` and `hooks/guard.py`: the plugin's one hook, which refuses the shell commands
   `issue-queue`'s rules say a run never makes. It enforces those rules; it does not replace them,
-  since a harness without the plugin has only the text. A rule added to the guard is one the skill
+  since a harness without the plugin has only the text. One rule, no merge by hand, holds for
+  `sibling-sweep` too, told by the `.sweep/` folder that skill makes beside its checkouts. A rule added to the guard is one the skill
   already states, and `tests/test_guard.py` gets a case for it. The guard allows the call when it
   cannot decide: keep it that way. It also stops one probe on purpose,
   `skills/issue-queue/scripts/guard_probe.py`, which is how a session tells the hook is
