@@ -18,6 +18,10 @@ every page is listed as not measured, with the reason. Requests, bytes, and cach
 network events, not from the page. `cls` is the total of ALL layout-shift entries, in the worst visit: whether a shift
 happens depends on what arrives first, so a visit without one proves nothing. The other numbers are medians.
 
+Three config keys set aside what is not the page's fault, and each use of one is a note on its row: `ignore_writes` (exact
+paths whose stopped writes do not matter), `expected` (exact path to the failing status it rightly gives a signed-out
+visit), and `block_hosts` (hostnames the browser never contacts: what they would have added is not in the numbers).
+
 Each row ends in a verdict against LIMITS:
   pass          measured in full, and within the limits
   OVER          over a limit; any doubts are listed with it, and most mean that the real number is higher still
@@ -58,6 +62,7 @@ import time
 import traceback
 import urllib.error
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +76,8 @@ USAGE = 64
 # Raise this when a change here makes the same page give another number. Runs with different values are not compared.
 MEASURES = 1
 LIMITS = {"cls": 0.1, "lcp_ms": 2500, "above_health_ms": 200, "first_kb": 2048}
-CONFIG_KEYS = {"base", "internal", "repo", "health", "marker", "pages", "api"}
+CONFIG_KEYS = {"base", "internal", "repo", "health", "marker", "pages", "api", "ignore_writes", "expected", "block_hosts"}
+CDN_ANALYTICS = "/cdn-cgi/rum"  # where a CDN's own script, added to the page on its way out, posts what it timed
 # What a run is: only runs that agree on all of it are compared.
 IDENTITY = {"app": "app", "address": "address", "url": "URL", "settings": "settings", "parts": "parts measured",
             "measures": "way of measuring"}
@@ -448,11 +454,38 @@ def time_route(base: str, path: str, marker: str, opts: argparse.Namespace) -> d
 NO_SANDBOX = ("Chromium sandboxing failed", "No usable sandbox", "crbug.com/638180")
 
 
+def hosts_to_block(cfg: dict[str, Any]) -> list[str]:
+    return sorted({h.lower() for h in cfg.get("block_hosts", [])})
+
+
+def block_rules(hosts: list[str]) -> list[str]:
+    """Chromium's resolver rules under which these exact names do not exist, on any scheme and port. "name." is the same
+    host under another spelling."""
+    return [f"MAP {host}{dot} ~NOTFOUND" for host in hosts for dot in ("", ".")]
+
+
+def not_blocked(ctx: Any, hosts: list[str]) -> list[str]:
+    """Those of the hosts that this context's browser was not started to block, read from its own command line."""
+    try:
+        cdp = ctx.browser.new_browser_cdp_session()
+        try:
+            line = cdp.send("SystemInfo.getInfo")["commandLine"]
+        finally:
+            cdp.detach()
+    except Exception:  # no answer is no proof
+        line = ""
+    return [h for h in hosts if any(rule not in line for rule in block_rules([h]))]
+
+
 class Browser:
     """Playwright's Chromium, or in `why` the reason there is none: the package missing, only its browser, or the
-    sandbox that browser needs."""
+    sandbox that browser needs.
 
-    def __init__(self) -> None:
+    Hosts are blocked here, for the whole browser, by making their names impossible to resolve. DevTools'
+    Network.setBlockedURLs, sent to the page, let through a worker's requests, a WebSocket, a speculative load, a frame in
+    a process of its own, and a frame's own address. Playwright's route() turns the HTTP cache off."""
+
+    def __init__(self, block: list[str] | tuple[str, ...] = ()) -> None:
         self.why, self.chromium, self._driver = "", None, None
         try:
             from playwright.sync_api import sync_playwright
@@ -462,7 +495,8 @@ class Browser:
         try:
             self._driver = sync_playwright().start()
             # Playwright leaves the sandbox off unless asked, and these pages load scripts from anywhere.
-            self.chromium = self._driver.chromium.launch(chromium_sandbox=True)
+            self.chromium = self._driver.chromium.launch(
+                chromium_sandbox=True, args=[f"--host-resolver-rules={', '.join(block_rules(list(block)))}"] if block else [])
         except Exception as e:  # not only Playwright's own Error: its driver can fail to start in other ways
             self.why = ("Playwright is there, but its browser is not installed (playwright install chromium)"
                         if "Executable doesn't exist" in str(e) else
@@ -566,6 +600,22 @@ class Traffic:
         return {**out, "bytes": body + max(0, sizes["responseHeadersSize"])}
 
 
+def as_path(path: str) -> str:
+    """A path as the browser sends it, so that one from the config can be compared with one from the network."""
+    return urllib.parse.quote(path, safe="/%:@~+,;=&!$'()*[]|")
+
+
+def own_path(url: str, page_url: str) -> str | None:
+    """The path of a URL on the page's own origin (scheme, host, and port), without its query. None for any other origin."""
+    a, b = deploy_state.split_url(url), urllib.parse.urlsplit(page_url)
+    return as_path(a.path or "/") if a and (a.scheme, a.netloc) == (b.scheme, b.netloc) else None
+
+
+def on_host(url: str, hosts: list[str]) -> bool:
+    parts = deploy_state.split_url(url)
+    return bool(parts and (parts.hostname or "").removesuffix(".") in hosts)
+
+
 def short(url: str, page_url: str) -> str:
     """A path for the app's own files; //host/path for another origin's. Escaped, so that it cannot read as prose."""
     a, b = deploy_state.split_url(url), urllib.parse.urlsplit(page_url)
@@ -592,11 +642,15 @@ def listed(items: list[str], most: int = 3) -> str:
     return ", ".join(brief(i) for i in items[:most]) + (f", and {len(items) - most} more" if len(items) > most else "")
 
 
-def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Namespace) -> dict[str, Any]:
-    """One visit. `why` when it is not the app's own page; otherwise its numbers, with every reason to doubt them."""
+def load(ctx: Any, url: str, cfg: dict[str, Any], net: dict | None, opts: argparse.Namespace) -> dict[str, Any]:
+    """One visit. `why` when it is not the app's own page; otherwise its numbers, with every reason to doubt them.
+    cfg is the app's entry in the config. When it has block_hosts, the context comes from a Browser given those hosts."""
     from playwright.sync_api import Error, TimeoutError as Late
     out: dict[str, Any] = {**dict.fromkeys(METRICS), "why": "", "silent": False, "doubts": [], "notes": [], "stop": False}
     doubts, notes = out["doubts"], out["notes"]
+    hosts = hosts_to_block(cfg)
+    if hosts and (missing := not_blocked(ctx, hosts)):
+        return {**out, "why": f"the browser was started without blocking {', '.join(missing)}, so nothing was loaded"}
     page = ctx.new_page()
     try:
         cdp = ctx.new_cdp_session(page)
@@ -610,6 +664,8 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
             return {**out, "why": f"no answer within {opts.timeout:g} s", "silent": True}
         except Error as e:
             text = first_line(e)
+            if "ERR_NAME" in text and (to := [r["url"] for r in traffic.rows.values() if on_host(r["url"], hosts)]):
+                return {**out, "why": f"redirected to {urllib.parse.urlsplit(to[-1]).hostname}, which block_hosts blocks"}
             return {**out, "why": "the answer is a download, not a page" if "Download" in text else text.split(": ", 1)[-1],
                     "silent": any(s in text for s in ("ERR_CONNECTION", "ERR_NAME", "ERR_ADDRESS", "ERR_INTERNET"))}
         unfinished = capped = False
@@ -628,7 +684,7 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
         except Late:
             return {**out, "why": f"its script kept the page busy for {opts.timeout:g} s, so no number could be read"}
         rows = traffic.files()
-        got = page.evaluate(READ, marker)
+        got = page.evaluate(READ, cfg.get("marker", ""))
         blocked = []
         for frame in page.frames:
             try:
@@ -655,21 +711,46 @@ def load(ctx: Any, url: str, marker: str, net: dict | None, opts: argparse.Names
                          "(loading=lazy): scrolling there downloads more than this")
 
         polls = [r for r in rows if is_poll(r, rows)]
+        # What never left the browser is not in the numbers. A request to a blocked host that was answered is, with a doubt.
+        rows = [r for r in rows if not on_host(r["url"], hosts) or r["hop"] or r["status"] is not None or r["bytes"]]
+        reached = sorted({urllib.parse.urlsplit(r["url"]).hostname.removesuffix(".") for r in rows if on_host(r["url"], hosts)})
+        if reached:
+            doubts.append(f"{', '.join(reached)} answered, although block_hosts names it: the numbers include it")
+        if shut_out := [h for h in hosts if h not in reached]:
+            notes.append(f"block_hosts kept the browser from {', '.join(shut_out)}: the requests, their bytes, and any shift "
+                         "they cause, are not in the numbers")
         still = [short(r["url"], url) for r in rows if not r["done"] and r not in polls]
         if unfinished or still:
             doubts.append(f"still loading after {opts.load_cap if unfinished else opts.settle_cap:g} s"
                           + (f" ({listed(still)})" if still else "") + ": the real numbers are higher")
         elif capped and (lasting := polls or [r for r in rows if r.get("unread")]):
             notes.append(f"the network never went quiet ({listed([short(r['url'], url) for r in lasting])}): "
-                         f"the wait ended after {opts.settle_cap:g} s" + (", and the request count depends on it" if polls else ""))
+                         f"the wait ended after {opts.settle_cap:g} s" + (", and the request count depends on it" if any(p in rows for p in polls) else ""))
         elif capped:
             doubts.append(f"still making requests after {opts.settle_cap:g} s: the real numbers are higher")
-        bad = [f"{brief(short(r['url'], url), 90)} {r['error'] or 'HTTP ' + str(r['status'])}" for r in rows
-               if r["error"] or (r["status"] or 0) >= 400]
+        def answered(r: dict[str, Any]) -> str:
+            return f"{brief(short(r['url'], url), 90)} {r['error'] or 'HTTP ' + str(r['status'])}"
+        expected = {as_path(path): status for path, status in cfg.get("expected", {}).items()}
+        failed = [r for r in rows if r["error"] or (r["status"] or 0) >= 400]
+        known = [r for r in failed if not r["error"] and r["method"] in ("GET", "HEAD")
+                 and expected.get(own_path(r["url"], page.url)) == r["status"]]
+        if known:
+            notes.append(f"{', '.join(dict.fromkeys(map(answered, known)))}: the answer the config calls expected, so not a failure")
+        bad = [answered(r) for r in failed if r not in known]
         if bad:
             doubts.append(f"{len(bad)} of its requests failed ({listed(bad)}): the page may be incomplete")
         if unsized := [short(r["url"], url) for r in rows if r["done"] and not r["sized"]]:
             doubts.append(f"no size for {listed(unsized)}")
+        ignored = {as_path(path) for path in cfg.get("ignore_writes", [])}
+        stopped, blocked = blocked, []
+        for b in stopped:
+            path = own_path(b["url"], page.url)
+            reason = ("the CDN's own analytics, not the page's" if path == CDN_ANALYTICS and b["method"] == "POST" else
+                      "the config's ignore_writes says that the page does not need it" if path in ignored else "")
+            if reason:
+                notes.append(f"stopped {b['method']} {short(without_query(b['url']), url)}: {reason}")
+            elif not on_host(b["url"], hosts):  # the note on block_hosts covers those
+                blocked.append(b)
         for needed, where, text in ((True, doubts, "the page may be incomplete"), (False, notes, "it asks for no answer")):
             if tried := [f"{b['method']} {short(without_query(b['url']), url)}" for b in blocked if b["answer"] is needed]:
                 where.append(f"stopped {listed(tried)}: this check sends GET only, and {text}")
@@ -726,7 +807,7 @@ def image_list(shown: list[dict[str, Any]], files: list[dict[str, Any]], url: st
     return sorted(({k: v for k, v in i.items() if k != "pixels"} for i in out.values()), key=lambda i: -(i["kb"] or 0))
 
 
-def measure_page(browser: Any, base: str, path: str, marker: str, device: tuple,
+def measure_page(browser: Any, base: str, path: str, cfg: dict[str, Any], device: tuple,
                  opts: argparse.Namespace) -> list[dict[str, Any]]:
     """The first-visit row and the repeat-visit row of one page on one device."""
     name, width, height, net = device
@@ -737,11 +818,11 @@ def measure_page(browser: Any, base: str, path: str, marker: str, device: tuple,
                                   device_scale_factor=2 if net else 1, service_workers="block")
         try:
             ctx.add_init_script(OBSERVE)
-            first.append(load(ctx, base + path, marker, net, opts))
+            first.append(load(ctx, base + path, cfg, net, opts))
             if first[-1]["why"] or first[-1]["stop"]:
                 break
             if n < opts.repeats:
-                repeat.append(load(ctx, base + path, marker, net, opts))
+                repeat.append(load(ctx, base + path, cfg, net, opts))
                 if repeat[-1]["why"] or repeat[-1]["stop"]:
                     break
         finally:
@@ -811,6 +892,8 @@ def say_detail(row: dict[str, Any]) -> None:
 def new_run(app: str, address: str, url: str, cfg: dict[str, Any], opts: argparse.Namespace, pages: bool) -> dict[str, Any]:
     settings = {k: getattr(opts, k) for k in ("samples", "gap", "rounds", "repeats", "timeout", "route_cap", "load_cap",
                                               "settle_cap")} | {"only": sorted(opts.only)}
+    if pages and hosts_to_block(cfg):  # it changes the pages' numbers. Only when set, so that older runs still compare
+        settings["block_hosts"] = hosts_to_block(cfg)
     return {"app": app, "address": address, "url": url, "settings": settings, "parts": "api and pages" if pages else "api",
             "measures": MEASURES, "repo": cfg.get("repo"), "taken_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "commit": None, "browser": None, "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores",
@@ -906,7 +989,7 @@ def measure(run: dict[str, Any], cfg: dict[str, Any], opts: argparse.Namespace) 
             if opts.no_browser:
                 skipped = "left out with --no-browser"
             else:
-                browser = Browser()
+                browser = Browser(hosts_to_block(cfg))
                 skipped = browser.why
             if skipped:
                 say(f"  pages skipped: {skipped}")
@@ -922,7 +1005,7 @@ def measure(run: dict[str, Any], cfg: dict[str, Any], opts: argparse.Namespace) 
                         kinds = ("first", "repeat") if opts.repeats else ("first",)
                         rows = [failed_page(path, device[0], kind, f"skipped: {skipped}" if skipped else gone) for kind in kinds]
                     else:
-                        rows = measure_page(browser.chromium, base, path, marker, device, opts)
+                        rows = measure_page(browser.chromium, base, path, cfg, device, opts)
                         tried(rows[0])
                     run["pages"] += rows
                     for row in rows:
@@ -1088,6 +1171,11 @@ class Usage(Exception):
     pass
 
 
+# A name, or a whole IPv4 address: Chromium reads any other name that ends in a number as an address of another spelling.
+_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+HOSTNAME = re.compile(rf"(?:\d{{1,3}}\.){{3}}\d{{1,3}}|(?:{_LABEL}\.)*(?!(?:\d+|0x[0-9a-f]*)$){_LABEL}", re.I | re.A)
+
+
 def check_config(data: Any) -> dict[str, dict[str, Any]]:
     """The apps in a config, or Usage. Strict on purpose: a misspelled key would measure less, and look like a pass."""
     if not isinstance(data, dict) or not data:
@@ -1116,7 +1204,29 @@ def check_config(data: Any) -> dict[str, dict[str, Any]]:
             raise bad("no pages and no api, so nothing to measure")
         if cfg.get("pages") and not str(cfg.get("marker", "")).strip():
             raise bad("pages need a marker, text that only the app's own pages contain: a sign-in page can answer 200 too")
+        check_set_aside(cfg, bad)
     return data
+
+
+def check_set_aside(cfg: dict[str, Any], bad: Callable[[str], Usage]) -> None:
+    """The three keys that keep something from costing a page its verdict. A loose entry would hide a real failure."""
+    writes, expected, hosts = cfg.get("ignore_writes", []), cfg.get("expected", {}), cfg.get("block_hosts", [])
+    for key, value, kind, shape in (("ignore_writes", writes, list, "a list of paths"), ("block_hosts", hosts, list, "a list of hostnames"),
+                                    ("expected", expected, dict, 'an object of path to status, such as {"/api/me": 401}')):
+        if not isinstance(value, kind):
+            raise bad(f"{key} is {shape}")
+    for key, paths in (("ignore_writes", writes), ("expected", expected)):
+        for path in paths:
+            if not isinstance(path, str) or not re.fullmatch(r"/(?!/)[^?#*]*", path):
+                raise bad(f"{key} takes exact paths, which start with / and have no host, query, or *: {path}")
+    for path, status in expected.items():
+        if type(status) is not int or not 400 <= status <= 599:
+            raise bad(f"expected takes one failing status, 400 to 599, for each path: {path}")
+    for host in hosts:
+        if not isinstance(host, str) or not HOSTNAME.fullmatch(host):
+            raise bad(f"block_hosts takes exact hostnames, with no scheme, port, path, or *: {host}")
+        if host.lower() in [urllib.parse.urlsplit(cfg[k]).hostname for k in ("base", "internal") if k in cfg]:
+            raise bad(f"block_hosts names the app's own host: {host}")
 
 
 def check_url(url: Any, what: str) -> str:
@@ -1248,6 +1358,8 @@ def run_apps(opts: argparse.Namespace) -> int:
             raise Usage(f"{app} has no {opts.address} address")
         if opts.scratch in [cfg[k].rstrip("/") for k in ("base", "internal") if k in cfg]:
             raise Usage(f"--scratch is a live address of {app}")
+        if opts.scratch and on_host(opts.scratch, hosts_to_block(cfg)):
+            raise Usage(f"--scratch is at a host in block_hosts of {app}")
     code = 0
     for app in dict.fromkeys(opts.apps):
         say(app)

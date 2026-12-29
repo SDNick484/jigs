@@ -6,6 +6,9 @@
     "health": "/healthz",
     "marker": "text that only the app's own pages contain",
     "pages": ["/", "/items", "/items/1"],
-    "api": ["/api/items"]
+    "api": ["/api/items"],
+    "ignore_writes": ["/api/seen"],
+    "expected": {"/api/me": 401},
+    "block_hosts": ["tiles.example.com"]
   }
 }

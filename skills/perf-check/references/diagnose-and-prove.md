@@ -86,6 +86,7 @@ with sync_playwright() as pw:
 - "As it is" has to show the problem, and `marker` has to be true both times. Otherwise it measured another page.
 - Layout shift from this is good evidence. Largest paint is weaker, since the rewritten page takes a detour through the script, and this snippet does not slow the network or the CPU.
 - **Repeat visits don't count.** Playwright turns the HTTP cache off while a route handler is active, so every file is downloaded again.
+- For an app with `block_hosts`, launch with `args=["--host-resolver-rules=" + ", ".join(perf_check.block_rules(HOSTS))]` as well. Without it, this page load contacts them.
 - Keep the script in the scratch folder. It holds a real address.
 
 What neither way can show (a CDN setting, a slower disk on the host) is an estimate. Say what it is based on.
