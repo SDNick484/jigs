@@ -34,7 +34,8 @@ number: an install follows the commits on `main`. A marketplace you add yourself
 on its own until you turn that on under `/plugin`, Marketplaces; `/plugin marketplace update jigs`
 takes the changes by hand.
 
-The plugin also carries a guard for `issue-queue` (`hooks/guard.py`), a hook that reads each shell
+The plugin also carries a guard for `issue-queue`, and for the merges of `sibling-sweep`
+(`hooks/guard.py`), a hook that reads each shell
 command before it runs. A skill's rules are text a worker can still get wrong; the guard refuses
 the command instead. It needs `python3` on the `PATH`.
 
@@ -48,10 +49,13 @@ the command instead. It needs `python3` on the `PATH`.
 | During a queue run | A commit on the default branch, or a push to it | Refused |
 | During a queue run | Pushing a tag, creating a release, or publishing a draft of one | Refused |
 | During a queue run | The same through `gh api`: a merge, a write to the default branch, a tag, or a release | Refused |
+| During a sweep | Merging a pull request by hand, through `gh` or its API (`merge_pr.py` does it) | Refused |
 
 A run is recognised by what it leaves on disk: a `.queue/` folder in the checkout, or in a worktree
 under its `.worktrees/`. So a checkout with worktrees left over from an old run still counts as
-one; `cleanup_merged.py` removes them. The first two rows hold in every repository, with or without
+one; `cleanup_merged.py` removes them. A sweep is recognised by the `.sweep/` folder it keeps beside
+its checkouts, in the folder the command runs in or in one above it; the sweep removes it when it is
+finished, and one left behind keeps refusing until you remove it. The first two rows hold in every repository, with or without
 a run, because a pull request opened against another pull request's branch merges into that branch
 and stops there; the question says to use the default branch instead, and moving a base to the
 default branch is never asked about. The guard reads the command as text. It is not a sandbox: it
