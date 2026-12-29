@@ -13,7 +13,7 @@ Give the copy its own empty data folder and no real credentials, so that its set
 - **no access to the home folder**: mount the clone and the empty data folder, and nothing else;
 - **no outbound network** while it runs. Only the install step may download, and it sees no home folder either. With Docker on Linux, a network made with `docker network create --internal` does this, except for services this machine itself offers on all its addresses. The copy is then reached at the container's own address, so use that in place of `127.0.0.1` below.
 
-If this machine has no way to do that, ask the owner before starting the copy. Without it, change the response in the browser (below), or call the result an estimate.
+If this machine has no way to do that, ask the owner before starting the copy. Without it, try a page fix on the live page (below), or call the result an estimate.
 
 ## A slow route
 
@@ -48,45 +48,32 @@ Start the changed copy at the same address and port. Another one is another URL,
 
 First check that the copy shows the problem. If it does not, the data or the settings differ from the live app, and a "fix" there proves nothing. The commit stays the same in both runs, and the comparison says so; keep the change as a patch for the issue.
 
-## Proving a fix by changing the response
+This is enough for a fix on the server. A fix in the page also needs the live page, next.
 
-For a change in the page itself (a reserved height, an image's dimensions, a script moved), the test browser can rewrite the live page's HTML on the way in. Nothing on the server changes. This is the whole of it; put in the page's URL, the marker, and the change:
+## Proving a fix on the live page
 
-```python
-import importlib.util, sys
-from playwright.sync_api import sync_playwright
+For a change in the page itself (a reserved height, an image's dimensions, a script moved, a smaller font), the test browser changes the live page's files on their way in. Nothing on the server changes. A page fix needs this before its pull request is opened, whatever the scratch copy said.
 
-spec = importlib.util.spec_from_file_location("perf_check", sys.argv[1])  # <skill-dir>/scripts/perf_check.py
-perf_check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(perf_check)
-URL, MARKER = sys.argv[2], sys.argv[3]
-FIX = "<style>#content{min-height:650px}</style></head>"
+Write the edits in a file in the scratch folder:
 
-def changed(route):
-    answer = route.fetch()
-    body = answer.text()
-    assert "</head>" in body, "the change has nowhere to go, so this would measure the page as it is"
-    route.fulfill(response=answer, body=body.replace("</head>", FIX, 1))
-
-with sync_playwright() as pw:
-    browser = pw.chromium.launch(chromium_sandbox=True)  # off by default; if it fails, don't launch without it
-    for label in ("as it is", "changed"):
-        ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, device_scale_factor=2)
-        ctx.add_init_script(perf_check.OBSERVE)  # counts every shift, and stops anything but GET
-        page = ctx.new_page()
-        if label == "changed":
-            page.route(URL, changed)
-        page.goto(URL)
-        page.wait_for_timeout(1500)
-        got = page.evaluate(perf_check.READ, MARKER)
-        print(label, "cls", got["cls"], "lcp", got["lcp_ms"], "marker", got["marker"])
-        ctx.close()
+```json
+[{"path": "/static/app.css", "old": "#list{", "new": "#list{min-height:650px;"},
+ {"path": "/static/hero.webp", "file": "hero-small.webp"}]
 ```
 
-- "As it is" has to show the problem, and `marker` has to be true both times. Otherwise it measured another page.
-- Layout shift from this is good evidence. Largest paint is weaker, since the rewritten page takes a detour through the script, and this snippet does not slow the network or the CPU.
-- **Repeat visits don't count.** Playwright turns the HTTP cache off while a route handler is active, so every file is downloaded again.
-- For an app with `block_hosts`, launch with `args=["--host-resolver-rules=" + ", ".join(perf_check.block_rules(HOSTS))]` as well. Without it, this page load contacts them.
-- Keep the script in the scratch folder. It holds a real address.
+```sh
+python3 <skill-dir>/scripts/prove_page.py APP /gallery <scratch>/edits.json
+```
+
+- **`path` is what the browser asks for**, on the app's own origin; the saved run's `files` list has the paths. Without a query it stands for that path with any query. `old` is text from the file as it is served, not from its source, and has to be there exactly once. `file` is a whole replacement.
+- **No edit made, no numbers.** Unless every edit was made in every changed visit, the script says which was not, and why, and exits with 2. Old text that is missing or there twice, a 404, a redirect, and a file the page did not ask for on one of the devices all count.
+- "As it is" has to show the problem, and the marker has to be there both times. Otherwise it measured another page, or proves nothing. The script says which.
+- Layout shift from this is good evidence. Largest paint is weaker: a changed file does not pass through the simulated network, so the script holds it back for as long as that network would take, and it does not compete with the page's other downloads.
+- **Size reads high.** An edited text file is counted uncompressed: two edited pages once read 90 KB heavier than they were. The output gives each edited file's size, and by how much the page's is too high.
+- **There are no repeat visits.** Playwright turns the HTTP cache off while files are changed, so every file would be downloaded again.
+- **At a private address on plain http, change a CSS or JS file and not the HTML.** Chromium takes a rewritten page for one from a public address, and blocks its requests to the private one. The script refuses such an edit. The app's https address does not have this limit.
+- **A file loaded with an `integrity` attribute** is refused by the browser once it is edited. The script says so. Take the attribute out with a second edit, in the page.
+- A shared worker's own files, and a worker started by a worker, cannot be edited this way. They are reported as never asked for.
+- Keep the edits file in the scratch folder, but not inside the clone. It holds the app's text, and the script refuses one in a repository. The replacement files can be in the clone.
 
 What neither way can show (a CDN setting, a slower disk on the host) is an estimate. Say what it is based on.
