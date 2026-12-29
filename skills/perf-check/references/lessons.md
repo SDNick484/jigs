@@ -17,6 +17,12 @@ Each of these was learned from a check that first gave the wrong answer.
 
 - **A doubt about every page is a doubt about none.** One run over 13 apps gave 56 clean rows no verdict: a CDN's script posts its own timings, and a signed-out visit rightly gets a 401. The first is now a note on its own, and the second is once the config expects it. Both name one path and one answer, because a broader rule would also cover the day that path really breaks.
 
+## Whether the fix is proved
+
+- **A scratch copy can miss what makes the live page jump.** One fix passed its local tests, then failed on the live page twice. First, the data was fetched in two round trips, and it arrived after the space reserved for it had been given up. Then a web font arrived late, widened a label, and wrapped the row below it. The copy had neither cause. That is why a page fix is tried on the live page before its pull request is opened.
+- **A trial that changes nothing still prints numbers.** Hand-made scripts twice reported on a page they had never changed. One way it happens: Playwright passes the request to any handler with room for a second argument, so in `h(route, path=path)` the path is overwritten, and the edit is skipped without a word. `prove_page.py` counts what reached the browser, and gives no numbers when an edit is missing.
+- **A changed file skips the simulated network.** A stylesheet that took 0.75 s on the simulated phone took 0.16 s once Playwright delivered it, so the trial itself made the page faster. `prove_page.py` holds the file back for the time the network would take.
+
 ## What to put in the issue
 
 - **Regression tests should count work (calls, requests, bytes), not time.** Timing tests fail at random on busy CI machines. "The list makes 2 queries for 500 items" and "the page downloads under 300 KB" stay true on any machine.

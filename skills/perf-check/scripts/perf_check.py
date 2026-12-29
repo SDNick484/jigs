@@ -1345,6 +1345,17 @@ def warn_if_readable(config: Path) -> None:
         say(f"note: other users of this computer can open {config}, which holds real addresses: chmod 600 {config}")
 
 
+def read_config(config: Path) -> dict[str, dict[str, Any]]:
+    warn_if_readable(config)
+    try:
+        return check_config(json.loads(config.read_text(encoding="utf-8")))
+    except OSError as e:
+        raise Usage(f"cannot read {config} ({e.strerror}): copy {SKILL_DIR / 'references' / 'config.example.json'} there "
+                    "and fill it in, readable by you only (chmod 700 for the folder, 600 for the file)") from e
+    except ValueError as e:
+        raise Usage(f"{config} is not valid JSON: {e}") from e
+
+
 def wanted(cfg: dict[str, Any], opts: argparse.Namespace) -> tuple[list[str], list[str]]:
     return tuple([p for p in dict.fromkeys(cfg.get(kind, [])) if not opts.only or p in opts.only] for kind in ("api", "pages"))
 
@@ -1428,14 +1439,7 @@ def compare_files(old_path: Path, new_path: Path, worst: bool = False) -> int:
 def run_apps(opts: argparse.Namespace) -> int:
     config = keep_private(opts.config, "the config")
     runs = keep_private(opts.runs, "the folder for saved runs")
-    warn_if_readable(config)
-    try:
-        apps = check_config(json.loads(config.read_text(encoding="utf-8")))
-    except OSError as e:
-        raise Usage(f"cannot read {config} ({e.strerror}): copy {SKILL_DIR / 'references' / 'config.example.json'} there "
-                    "and fill it in, readable by you only (chmod 700 for the folder, 600 for the file)") from e
-    except ValueError as e:
-        raise Usage(f"{config} is not valid JSON: {e}") from e
+    apps = read_config(config)
     for app in opts.apps:  # every mistake before the first request
         if app not in apps:
             raise Usage(f"no app {app} in the config (it has: {', '.join(apps)})")
