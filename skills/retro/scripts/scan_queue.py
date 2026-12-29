@@ -19,11 +19,12 @@ Reads (REST only; GraphQL is blocked in some sessions):
     that can administer the repository)
 
 Prints, per prompt issue: the suggested model and its tier, the header lines if present
-(Runs after / Builds on / Needs the owner / Reserves), every #N it mentions with that item's
-state, prose sentences that look like an owner gate or a publish step, and the
-files and numbered steps it says it will touch. Then the overlaps between issues, one line per
-pair. A file or identifier that most issues name is listed once above the pairs and left out of
-them: it tells no pair apart, and in a queue of 26 issues two such names printed 325 pairs.
+(Runs after / Builds on / Needs the owner / Check / Reserves), what would make a tracker
+ignore its Check line, every #N it mentions with that item's state, prose sentences that look
+like an owner gate or a publish step, and the files and numbered steps it says it will touch.
+Then the overlaps between issues, one line per pair. A file or identifier that most issues
+name is listed once above the pairs and left out of them: it tells no pair apart, and in a
+queue of 26 issues two such names printed 325 pairs.
 
 It decides nothing. The hints are deliberately loose: a planner reads every
 body in full and makes the call; this only makes sure nothing is missed and the
@@ -42,7 +43,19 @@ HEADER = {
     "runs_after": re.compile(r"\*\*Runs after:\*\*\s*(.+)", re.I),
     "builds_on": re.compile(r"\*\*Builds on:\*\*\s*(.+)", re.I),
     "needs_owner": re.compile(r"\*\*Needs the owner:\*\*\s*(.+)", re.I),
+    "check": re.compile(r"\*\*Check:\*\*[ \t]*(.+)", re.I),
     "reserves": re.compile(r"\*\*Reserves:\*\*\s*(.+)", re.I),
+}
+
+# The words of a `Check:` line, and what each takes after it (references/issue-format.md). A look is a path
+# and never a whole address: the issue may be public, and the tracker knows where the app is.
+CHECK_WORDS = {
+    "deployed": None,
+    "up": None,
+    "managed": None,
+    "tag": re.compile(r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._+/-]{0,99}"),
+    "look": re.compile(r"/\S{0,199}"),
+    "at": re.compile(r"[a-z][a-z0-9-]{0,23}"),
 }
 
 # The suggested model is a capability tier. An issue outlives the session that wrote it and
@@ -73,6 +86,47 @@ def tier_of(model_line: str | None) -> str | None:
         if pattern.search(first):
             return tier
     return None
+
+
+def check_words(line: str | None) -> tuple[list[str], list[str]]:
+    """(the words of a `Check:` line, tidied and once each; the ones that are not words)."""
+    words: list[str] = []
+    unknown: list[str] = []
+    if not line or line.strip().startswith("<"):  # the template's placeholder
+        return words, unknown
+    for raw in line.split(";"):
+        text = raw.strip().strip(" \t`").rstrip(".").rstrip(" \t`")
+        if not text:
+            continue
+        name, _, rest = text.partition(" ")
+        name, rest = name.lower(), rest.strip()
+        if name == "at":
+            rest = rest.lower()
+        takes = CHECK_WORDS.get(name)
+        if name not in CHECK_WORDS or (bool(rest) if takes is None else not takes.fullmatch(rest)):
+            unknown.append(text)
+            continue
+        word = f"{name} {rest}" if rest else name
+        if word not in words:
+            words.append(word)
+    return words, unknown
+
+
+def check_problems(header: dict[str, str | None]) -> list[str]:
+    """What would make a tracker ignore this issue's `Check:` line."""
+    words, unknown = check_words(header["check"])
+    if not words and not unknown:
+        return []
+    problems = [f'Check: "{word[:80]}" is not one of the words, so the whole line is ignored' for word in unknown]
+    if "at the end" not in (header["needs_owner"] or "").lower():
+        problems.append("Check: nothing to settle: Needs the owner has no \"at the end\" part")
+    return problems
+
+
+def closes_itself(header: dict[str, str | None]) -> bool:
+    """A step whose every `Check:` word is the tracker's closes with nobody looking."""
+    words, _ = check_words(header["check"])
+    return bool(words) and not check_problems(header) and not any(w.startswith(("look ", "at ")) for w in words)
 
 
 # Phrases that mean "a person has to act or decide". Plain "owner" is not enough:
@@ -312,6 +366,8 @@ def main() -> int:
                 "title": i["title"],
                 "labels": [lb["name"] for lb in i["labels"]],
                 "header": header,
+                "check_problems": check_problems(header),
+                "closes_itself": closes_itself(header),
                 "tier": tier_of(header["model"]),
                 "docs_not_on_default_branch": sorted(d for d in set(CITED_DOC.findall(body)) if doc_missing(d)),
                 "has_contract_header": header["runs_after"] is not None
@@ -383,6 +439,10 @@ def main() -> int:
         print(f"  tier: {r['tier'] or 'unknown (read the reason and choose; say so in the plan)'}")
         if not r["has_contract_header"]:
             print("  !! no Runs after / Needs the owner header: plan from the prose, read it in full")
+        if r["closes_itself"]:
+            print("  note: the step at the end closes without the owner: no look and no at on its Check line")
+        for problem in r["check_problems"]:
+            print(f"  !! {problem}")
         if r["docs_not_on_default_branch"]:
             print(f"  !! cited but not on {branch}: {', '.join(r['docs_not_on_default_branch'])}"
                   " (a spec the worker must read, or a file this issue creates?)")

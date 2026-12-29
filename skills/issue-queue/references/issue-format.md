@@ -1,6 +1,6 @@
 # The prompt issue format (the queue's contract)
 
-A prompt issue is read twice: by a planner deciding what can run, and by a fresh session doing the work. The prose serves the session; three header lines serve the planner.
+A prompt issue is read twice: by a planner deciding what can run, and by a fresh session doing the work. The prose serves the session; three header lines serve the planner. A fourth, `Check`, serves whoever closes the step the issue leaves behind.
 
 ## Why add header lines (and not only labels)
 
@@ -20,6 +20,7 @@ This issue is a prompt for a fresh agent session. Paste it, or say "work the iss
 **Runs after:** <none | #N (why: what it must settle first)>
 **Builds on:** <none | #N (what it uses from it)>   (optional; leave the line out when there is nothing)
 **Needs the owner:** <no | before starting: why | at the end: what step, e.g. pushing the tag>
+**Check:** <deployed; look /path; at phone>   (only with an "at the end" part; how that step is settled, words below)
 **Reserves:** <none | HARDWARE_VALIDATION step 14, ...>   (a suggestion; the queue run assigns the final numbers)
 
 ## Goal
@@ -47,12 +48,36 @@ Rules for the header:
 - `Builds on` is for code, `Runs after` is for outcomes. "Uses the session cookie #13 adds" is `Builds on: #13`: the queue starts this issue from #13's branch without waiting for a merge. "#31 decides whether this design survives" is `Runs after: #31`: the queue holds it. Writing a code dependency as `Runs after` is safe but serialises the whole plan behind the owner's merges.
 - Name the files the issue creates and the existing files it edits, under "What to build". The planner uses them to decide what can run at the same time. Name only the files this issue touches. Never list another lane's files to say "do not edit X", because `scan_queue.py` extracts every filename in the body to compute pairwise overlaps.
 - `Needs the owner: at the end` means the session can run to the PR and stop there (for example a release PR whose tag push needs the owner). `before starting` means the queue holds it.
+- An "at the end" step says only what the owner does. "Deploy it, then look at the list" is two things, and where deploys happen by themselves the first is already done when the owner reads it. Write "say whether the prices line up", and put `deployed` on the `Check` line.
 - Model choice is a tier, not a model name. An issue outlives the session that wrote it and may be run from another harness; each harness file (`harnesses/`) maps the tier to what it runs, and model names go out of date.
   - `heavy`: a new subsystem, safety-relevant refusals, tricky concurrency.
   - `standard`: well-bounded feature work, checklists, mechanical releases.
   - `fast`: small edits or mechanical scaffolds that a test proves.
 
   Name one tier first; an alternative after "or". An issue written earlier with a model name still works: `scan_queue.py` prints the tier it reads from the line (`Opus`, `Sonnet` and `Haiku`, and their counterparts elsewhere), or `unknown`, in which case choose from the reason and say so in the plan.
+
+## The `Check` line
+
+An "at the end" step waits for a person even when a machine could see that it is done. In one tracker with 104 of these steps, half of the closed ones had taken nine days or more, and more than a third of all 104 mentioned a deploy, an install, or an upgrade. The `Check` line says how the step is settled, so a tracker that reads it can close what evidence settles and show what is left with the place it has to be done. Words are separated by `;`:
+
+| Word | It is settled when | Who settles it |
+|---|---|---|
+| `deployed` | every deploy of this repository runs a commit that includes the pull request | the tracker |
+| `up` | the same, and each of them answers its health check | the tracker |
+| `managed` | the deploy tool has taken this repository's app over | the tracker |
+| `tag v1.2.0` | that tag exists | the tracker |
+| `look /path` | the owner has seen that page | the owner |
+| `at place` | the owner has done the step there: `phone`, `car`, `host`, `desk`, one lowercase word | the owner |
+
+    **Needs the owner:** at the end: say whether the prices line up with the shelf labels
+    **Check:** deployed; look /list; at phone
+
+- The line belongs with an "at the end" part. Without one there is nothing to settle.
+- When every word is the tracker's, the step closes by itself. So a step that asks anything of the owner needs a `look` or an `at`: `deployed` alone, beside "say whether it reads well", would close it with nobody having looked. `scan_queue.py` prints a note for an issue whose step closes that way.
+- When the owner's part is only the deploy, and deploys happen by themselves, write `Needs the owner: no` and leave the line out. There is no step.
+- A word that is not in the table makes a tracker ignore the whole line, so that a typing mistake never closes a step. `scan_queue.py` prints such a word while the issue can still be fixed.
+- `look` takes a path and never a whole address: the issue may be public.
+- The line is optional. An issue without it works as before, and older issues need no change.
 
 ## Changes to #30 to #33 under this format
 

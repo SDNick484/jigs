@@ -125,6 +125,7 @@ To run, `issue-queue` needs Python 3 and the GitHub command line tool (`gh`), si
 resume it, wait), and `skills/issue-queue/references/harnesses/` has one short file per harness
 saying how each is done there. In a harness with no way to start a subagent it works the queue
 one issue at a time. `hardware-run`, `retro` and `sibling-sweep` have been run in Claude Code only.
+`signoff` has had one run, by hand, before it was written down.
 
 ## Skills
 
@@ -137,6 +138,7 @@ one issue at a time. `hardware-run`, `retro` and `sibling-sweep` have been run i
 | [`perf-check`](skills/perf-check/SKILL.md) | Find out whether a live self-hosted web app is slow, where, and why: measure every kind of page (first and repeat visits, on desktop and a simulated phone) and every API route against the health route with a read-only script, judge the numbers against fixed limits, find the cause in the code, prove a fix on a scratch copy, and draft one prompt issue per confirmed problem for `issue-queue`. A number that is missing or partial is reported as no verdict, never as a pass. It changes no app code, and files nothing until you approve the draft. |
 | [`release-prep`](skills/release-prep/SKILL.md) | Prepare a release up to the tag and never the tag: read the checkout with a script (every place a version is stated and whether they agree, the latest tag, the commits since, the changelog's unreleased section, CI on the default branch), propose the next version with the reason for the owner to confirm, open one pull request that makes every stated version and the changelog true, then hand the owner the tag and publish commands in one block with the list of what waits downstream, and check afterwards that what was published matches the tag. A repository that states no version is reported as following its default branch and left alone. |
 | [`retro`](skills/retro/SKILL.md) | Review a period of work from its records and return one report in five fixed sections: what is waiting on you and for how long, which records no longer match the work, which deploys are refused, down, or never checked, which rules a session broke, and which hand procedures have earned a skill. It only reports: it changes no record, closes nothing, and files nothing until you say which items to act on. |
+| [`signoff`](skills/signoff/SKILL.md) | Clear the steps that finished work left for you: close the ones live evidence proves (the running commit includes the change, the tag exists, the check is required) with the proof written down, show you the ones that need eyes as a screenshot with one question, and group the rest into short sittings by place, with the commands ready to paste. It runs nothing on a host, changes no setting, and never closes a step on a guess. `retro` tells you what is waiting; `signoff` settles it. |
 | [`sibling-sweep`](skills/sibling-sweep/SKILL.md) | Take one change across a family of similar repositories: find every repository it applies to with a probe, separate what is identical from what must be worked out per repository, pilot one, then open one pull request per repository with CI verified and report in one table. |
 
 ## What to say
@@ -152,6 +154,7 @@ job. These are the requests each one was written for.
 | `perf-check` | "performance test <app>" · "why is <app> slow" · "check <app> again after the fix" |
 | `release-prep` | "prepare a release of OWNER/REPO" · "get this ready to tag" · "what is left before we ship" · "it's tagged" (after you push the tag the skill handed you) |
 | `retro` | "what is waiting on me" · "review the last two weeks" · "is anything stale or down" · "what should become a skill" |
+| `signoff` | "run signoff" · "clear what's waiting on me" · "what can be ticked off" · "what can I clear while I'm at <place>" |
 | `sibling-sweep` | "apply this to all the siblings" · "roll this fix out everywhere" · "which repos still need X" |
 
 Asking for one numbered issue ("address issue #12") is deliberately not an `issue-queue` request:
