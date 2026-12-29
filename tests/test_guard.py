@@ -288,6 +288,53 @@ class InARun(Case):
         self.assertAllowed("git commit -m x", self.tree)
 
 
+class InASweep(Case):
+    """sibling-sweep keeps a `.sweep/` folder beside its checkouts. Only its merges are covered."""
+
+    MERGES = (
+        "gh pr merge 5 --squash",
+        "gh pr merge 5 --auto --squash",
+        "gh pr merge -R owner/repo 5 --admin",
+        "gh api -X PUT repos/owner/repo/pulls/5/merge -f merge_method=squash",
+        "gh api repos/owner/repo/merges -f base=main -f head=x",
+        "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { x } }'",
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.clone.parent  # the folder that holds every checkout
+        (self.root / ".sweep").mkdir()
+
+    def test_a_pull_request_is_not_merged_by_hand(self) -> None:
+        (self.clone / "src").mkdir()
+        for command in self.MERGES:
+            for cwd in (self.root, self.clone, self.clone / "src"):
+                with self.subTest(command=command, cwd=cwd.name):
+                    self.assertDenied(command, cwd, saying="sibling-sweep/scripts/merge_pr.py")
+
+    def test_the_script_the_refusal_names_is_there_and_may_run(self) -> None:
+        self.assertTrue((ROOT / "skills" / "sibling-sweep" / "scripts" / "merge_pr.py").is_file())
+        self.assertAllowed("python3 scripts/merge_pr.py owner/repo 5 --head b --method squash,merge --apply", self.root)
+
+    def test_nothing_else_is_refused_in_a_sweep(self) -> None:
+        for command in (
+            "gh pr create --title t --body b", "gh api repos/owner/repo/pulls/5/merge", "gh pr view 5",
+            "git push -u origin the-change", "gh api repos/owner/repo/merges -f base=the-change -f head=main",
+            "gh api -X PUT repos/owner/repo/contents/a.md -f content=x",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command, self.clone)
+
+    def test_a_merge_outside_the_sweeps_folder_is_let_through(self) -> None:
+        (self.root / ".sweep").rmdir()
+        for command in self.MERGES:
+            with self.subTest(command=command):
+                self.assertAllowed(command, self.clone)
+
+    def test_a_queue_run_inside_it_keeps_its_own_answer(self) -> None:
+        self.assertDenied("gh pr merge 5", self.start_run(), saying="issue-queue/scripts/merge_pr.py")
+
+
 class Reading(Case):
     """The same commands, written the other ways a shell accepts."""
 

@@ -44,6 +44,10 @@ Every wave that needed a change in a shared module made it in the shared reposit
 
 A repository with a privacy scan over history failed a PR on the sign-off line of an automated commit, not on any file. Commit author, committer, message, branch name and PR text are all public surface. Step 0 reads each repository's rule for them, and sync or sweep commits are authored with the identity the repository states, not whatever the local git config holds.
 
+## Merging is part of the sweep, or it is the owner's afternoon
+
+A sweep across 38 repositories ended with 38 green PRs and one person to merge them by hand. The rules for merging them were written into that sweep's one-off prompt, tried on those 38, and corrected twice by what the trial showed. Nothing in them belonged to that change, so the next sweep would have written them again. They are `merging.md` now, with the merge itself in the script `issue-queue` already used. What did not change is whose decision it is: asked per sweep, and silence means the owner merges.
+
 ## A sync can need an adaptation in the same PR
 
 Found in review before the second live run. The skill treated a change as either shared code (source repository, then its sync tool) or per-repository edits. The next change waiting was both: a shared module whose new test fails in every member until that member declares something on each of its tools. Followed as written, step 2 would have run the all-members sync tool, which opens a PR only where checks pass, and reported that nothing could be opened. Step 2 now names the mixed case, and `reading-the-change.md` has it worked through.

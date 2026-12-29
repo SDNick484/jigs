@@ -1,5 +1,5 @@
 {
-  "description": "Refuses the shell commands issue-queue's rules say a run never makes (hooks/guard.py).",
+  "description": "Refuses the shell commands issue-queue's rules, and sibling-sweep's about merging, say a run never makes (hooks/guard.py).",
   "hooks": {
     "PreToolUse": [
       {
