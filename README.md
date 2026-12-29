@@ -34,7 +34,8 @@ number: an install follows the commits on `main`. A marketplace you add yourself
 on its own until you turn that on under `/plugin`, Marketplaces; `/plugin marketplace update jigs`
 takes the changes by hand.
 
-The plugin also carries a guard for `issue-queue` (`hooks/guard.py`), a hook that reads each shell
+The plugin also carries a guard for `issue-queue`, and for the merges of `sibling-sweep`
+(`hooks/guard.py`), a hook that reads each shell
 command before it runs. A skill's rules are text a worker can still get wrong; the guard refuses
 the command instead. It needs `python3` on the `PATH`.
 
@@ -48,10 +49,13 @@ the command instead. It needs `python3` on the `PATH`.
 | During a queue run | A commit on the default branch, or a push to it | Refused |
 | During a queue run | Pushing a tag, creating a release, or publishing a draft of one | Refused |
 | During a queue run | The same through `gh api`: a merge, a write to the default branch, a tag, or a release | Refused |
+| During a sweep | Merging a pull request by hand, through `gh` or its API (`merge_pr.py` does it) | Refused |
 
 A run is recognised by what it leaves on disk: a `.queue/` folder in the checkout, or in a worktree
 under its `.worktrees/`. So a checkout with worktrees left over from an old run still counts as
-one; `cleanup_merged.py` removes them. The first two rows hold in every repository, with or without
+one; `cleanup_merged.py` removes them. A sweep is recognised by the `.sweep/` folder it keeps beside
+its checkouts, in the folder the command runs in or in one above it; the sweep removes it when it is
+finished, and one left behind keeps refusing until you remove it. The first two rows hold in every repository, with or without
 a run, because a pull request opened against another pull request's branch merges into that branch
 and stops there; the question says to use the default branch instead, and moving a base to the
 default branch is never asked about. The guard reads the command as text. It is not a sandbox: it
@@ -140,7 +144,7 @@ one issue at a time. `hardware-run`, `retro` and `sibling-sweep` have been run i
 | [`release-prep`](skills/release-prep/SKILL.md) | Prepare a release up to the tag and never the tag: read the checkout with a script (every place a version is stated and whether they agree, the latest tag, the commits since, the changelog's unreleased section, CI on the default branch), propose the next version with the reason for the owner to confirm, open one pull request that makes every stated version and the changelog true, then hand the owner the tag and publish commands in one block with the list of what waits downstream, and check afterwards that what was published matches the tag. A repository that states no version is reported as following its default branch and left alone. |
 | [`retro`](skills/retro/SKILL.md) | Review a period of work from its records and return one report in five fixed sections: what is waiting on you and for how long, which records no longer match the work, which deploys are refused, down, or never checked, which rules a session broke, and which hand procedures have earned a skill. It only reports: it changes no record, closes nothing, and files nothing until you say which items to act on. |
 | [`signoff`](skills/signoff/SKILL.md) | Clear the steps that finished work left for you: close the ones live evidence proves (the running commit includes the change, the tag exists, the check is required) with the proof written down, show you the ones that need eyes as a screenshot with one question, and group the rest into short sittings by place, with the commands ready to paste. It runs nothing on a host, changes no setting, and never closes a step on a guess. `retro` tells you what is waiting; `signoff` settles it. |
-| [`sibling-sweep`](skills/sibling-sweep/SKILL.md) | Take one change across a family of similar repositories: find every repository it applies to with a probe, separate what is identical from what must be worked out per repository, pilot one, then open one pull request per repository with CI verified and report in one table. |
+| [`sibling-sweep`](skills/sibling-sweep/SKILL.md) | Take one change across a family of similar repositories: find every repository it applies to with a probe, separate what is identical from what must be worked out per repository, pilot one, then open one pull request per repository with CI verified and report in one table. Merges them, one at a time, only when you chose that for the sweep. |
 
 ## What to say
 

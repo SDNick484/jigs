@@ -20,12 +20,13 @@ HERE = {"full_name": REPO}
 
 class FakeApi:
     def __init__(self, *, pr=None, conclusion="success", status="completed", refuse=None, lands=True, workflows=1,
-                 states=()):
+                 states=(), allows=None):
         self.pr = {"state": "open", "merged": False, "draft": False, "mergeable": True, "mergeable_state": "clean",
                    "head": {"ref": "claude/app-x", "sha": SHA, "repo": HERE},
                    "base": {"ref": "main", "repo": HERE}, **(pr or {})}
         self.conclusion, self.status, self.refuse, self.lands, self.workflows = conclusion, status, refuse, lands, workflows
         self.states = list(states)  # mergeable_state on each read of the pull request; the last one stays
+        self.allows = allows  # the merge methods the repository's settings allow; None: GitHub does not say
         self.puts: list[tuple[str, ...]] = []
         self.waits: list[float] = []
 
@@ -38,7 +39,10 @@ class FakeApi:
             return {"merged": True}
         path = args[0]
         if path == f"repos/{REPO}":
-            return {"default_branch": "main"}
+            settings = {"default_branch": "main"}
+            if self.allows is not None:
+                settings |= {setting: method in self.allows for method, (setting, _) in merge_pr.METHODS.items()}
+            return settings
         if "/pulls/" in path:
             if self.states:
                 self.pr = {**self.pr, "mergeable_state": self.states.pop(0)}
@@ -129,6 +133,64 @@ class MergePr(unittest.TestCase):
 
     def test_a_merge_that_did_not_reach_the_default_branch_stops_the_run(self):
         self.refused("Stop merging", lands=False)
+
+    def test_the_method_option_uses_the_first_one_the_repository_allows(self):
+        for allows, order, used in (
+            ({"squash", "merge", "rebase"}, "squash,merge,rebase", "squash"),
+            ({"merge", "rebase"}, "squash,merge,rebase", "merge"),
+            ({"rebase"}, "squash,merge,rebase", "rebase"),
+            ({"squash", "rebase"}, "rebase,squash", "rebase"),
+        ):
+            with self.subTest(allows=allows, order=order):
+                api = FakeApi(allows=allows)
+                code, out = run(api, "--method", order, "--apply")
+                self.assertEqual((code, out.split()[0]), (0, "MERGED"), out)
+                self.assertEqual([put[4] for put in api.puts], [f"merge_method={used}"])
+                self.assertIn(merge_pr.METHODS[used][1], out)
+
+    def test_without_the_option_a_merge_commit_is_asked_for_whatever_the_settings_say(self):
+        for allows in ({"squash"}, {"squash", "merge", "rebase"}, None):
+            with self.subTest(allows=allows):
+                api = FakeApi(allows=allows)
+                self.assertEqual(run(api, "--apply"), (0, "MERGED       #7  claude/app-x at aaaaaaa, on main"))
+                self.assertEqual(api.puts[0][4], "merge_method=merge")
+        self.assertIn("merge commit (run again", run(FakeApi())[1])
+
+    def test_no_allowed_method_or_no_answer_about_it_is_refused(self):
+        for needle, allows in (("allows none of: squash, merge", {"rebase"}), ("does not say whether", None)):
+            for argv in ((), ("--apply",)):
+                with self.subTest(needle=needle, argv=argv):
+                    api = FakeApi(allows=allows)
+                    code, out = run(api, "--method", "squash,merge", *argv)
+                    self.assertEqual((code, out.split()[0], api.puts), (1, "REFUSED", []), out)
+                    self.assertIn(needle, out)
+
+    def test_settings_that_cannot_be_read_are_a_refusal(self):
+        def broken(*args):
+            raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+
+        self.assertEqual(merge_pr.choose(broken, REPO, ["squash"])[0], None)
+        self.assertIn("could not be read", merge_pr.choose(broken, REPO, ["squash"])[1])
+
+    def test_the_method_option_skips_none_of_the_other_checks(self):
+        api = FakeApi(conclusion="failure", allows={"squash"})
+        code, out = run(api, "--method", "squash", "--apply")
+        self.assertEqual((code, api.puts), (1, []))
+        self.assertIn("CI is FAILED", out)
+
+    def test_a_head_that_moved_since_it_was_recorded_is_refused(self):
+        api = FakeApi()
+        code, out = run(api, "--at", "b" * 40, "--apply")
+        self.assertEqual((code, out.split()[0], api.puts), (1, "REFUSED", []))
+        self.assertIn("moved from bbbbbbb to aaaaaaa", out)
+        self.assertEqual(run(FakeApi(), "--at", SHA, "--apply")[0], 0)
+
+    def test_an_option_that_is_not_understood_merges_nothing(self):
+        for argv in (("--method", "fast-forward"), ("--method", "squash,"), ("--method",), ("--method=squash",),
+                     ("--at", "aaaaaaa"), ("--at",), (f"--at={SHA}",)):
+            with self.subTest(argv=argv):
+                api = FakeApi(allows={"squash", "merge"})
+                self.assertEqual((run(api, *argv, "--apply")[0], api.puts), (64, []))
 
     def test_usage(self):
         with contextlib.redirect_stdout(io.StringIO()):
