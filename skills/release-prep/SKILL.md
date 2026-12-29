@@ -64,7 +64,7 @@ git fetch origin && git rev-parse origin/main        # must print <sha of the me
 git tag -a vX.Y.Z <sha> -m "Release X.Y.Z" && git push origin vX.Y.Z
 ```
 
-Then the publish steps the repo's release workflow does or does not do for itself (a registry upload, release notes, a container image), taken from the repo's rules and not from memory, and then **what waits downstream**: a list, each with the file and the line, of package files in other repositories that name this repository's version, pins in consumers (a workflow `uses:`, a lock or manifest naming a commit or tag), and installs on hosts. Find them with a listing of the owner's repositories made now and a search for this repository's name, as `sibling-sweep` finds a family; do not list from memory. Say which of these cannot start until the tag exists. Edit none of them.
+Then the publish steps the repo's release workflow does or does not do for itself (a registry upload, release notes, a container image), taken from the repo's rules and not from memory, and then **what waits downstream**: a list, each with the file and the line, of package files in other repositories that name this repository's version, pins in consumers (a workflow `uses:`, a lock or manifest naming a commit or tag), and installs on hosts. Find them with a listing of the owner's repositories made now and a search for this repository's name, as `sibling-sweep` finds a family; do not list from memory. Say which of these cannot start until the tag exists. Edit none of them. A package file in a Gentoo overlay is the usual item on that list, and `overlay-bump` is what works it, once the tag exists.
 
 ## 5. When the owner says it is tagged
 

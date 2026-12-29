@@ -1,6 +1,6 @@
 {
   "name": "jigs",
-  "description": "Agent Skills for recurring engineering work: work a queue of prompt issues to open pull requests, take one change across sibling repositories, record a hardware validation sitting, prepare a release up to the tag, take an app live for the first time, verify a deploy, find out why a web app is slow, review a period of work, and settle the steps finished work left for the owner.",
+  "description": "Agent Skills for recurring engineering work: work a queue of prompt issues to open pull requests, take one change across sibling repositories, record a hardware validation sitting, prepare a release up to the tag, take an app live for the first time, verify a deploy, find out why a web app is slow, bump a package in a Gentoo overlay, review a period of work, and settle the steps finished work left for the owner.",
   "author": {
     "name": "SDNick484"
   },
