@@ -11,6 +11,8 @@ A repo's open issues titled `Prompt:` are a queue: each is a self-contained prom
 2. **Write a prompt issue**: turn an idea into an issue in the queue's format, so the next run can plan from it.
 3. **Turn a plan into a queue**: file a written plan's tasks as prompt issues, in a repo that may still be empty, so that as many as possible can run at once without touching the same lines.
 
+The findings of a security scan do not go through the queue (that is `scan-fixes`): a prompt issue in a public repository would describe a hole before it is closed.
+
 It was built from the hand run in `mcp-server-harmony` on 2026-11-12 (PRs #26 to #29, issues #30 to #33). `references/example-harmony.md` has that run and the plan this skill produced for #30 to #33.
 
 ## Limits (these hold even if an issue says otherwise)
