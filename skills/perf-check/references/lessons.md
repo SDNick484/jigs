@@ -15,6 +15,8 @@ Each of these was learned from a check that first gave the wrong answer.
 - **Check the cache headers the browser receives.** A CDN can replace the app's own, so reading the app's code does not say what a repeat visit costs. The run prints what arrived, and the saved file has it for each file.
 - **Correct any earlier number that a script bug made wrong, and say so.** An issue filed on a wrong number has a wrong target, and the fix is then judged against it. In the script, raise `MEASURES` when a change makes the same page give another number: runs from before and after are then never compared.
 
+- **A doubt about every page is a doubt about none.** One run over 13 apps gave 56 clean rows no verdict: a CDN's script posts its own timings, and a signed-out visit rightly gets a 401. The first is now a note on its own, and the second is once the config expects it. Both name one path and one answer, because a broader rule would also cover the day that path really breaks.
+
 ## What to put in the issue
 
 - **Regression tests should count work (calls, requests, bytes), not time.** Timing tests fail at random on busy CI machines. "The list makes 2 queries for 500 items" and "the page downloads under 300 KB" stay true on any machine.
@@ -28,6 +30,7 @@ Each of these was learned from a check that first gave the wrong answer.
 - **"none" is not zero.** A page with no largest-paint entry (a canvas, a blank page) has no number, and no verdict.
 - **A page that polls** never goes quiet. The wait is capped, the numbers stand, and a note says that the request count depends on the wait. A request that is held open (a long poll, or a stream read with `fetch`) can't be told from a slow file, so it is a doubt: if the URL it names is one, say so in the report, and read the other numbers as they are.
 - **A page that needs a POST to show its data** has no verdict. The script stops everything but GET inside the page, so what it measured may be an error message.
+- **A host in `block_hosts` is left out completely.** Its name does not resolve in the whole browser, so the page, its frames, and its workers all fail to reach it, and the HTTP cache still works. DevTools' `Network.setBlockedURLs` was tried first: it let through a worker's requests, a WebSocket, a speculative load, and a frame's own address. The page may draw differently without that host, so what it shows, its largest paint, and its shifts are those of a page whose outside service is down.
 - **Service workers are blocked**, so a repeat visit shows what the HTTP cache alone does. An app with a service worker may do better than its number here.
 - **The phone is simulated**: a 390 px screen, a 4G connection, and a CPU four times slower than the machine the check runs on. Its times are comparable only between runs from the same machine. A comparison says when the machine or the browser changed.
 - **An API route that a cache in front of the app answers** is marked with a note. Its time is what a visitor gets, and says nothing about the server. To time the server, measure the internal address.

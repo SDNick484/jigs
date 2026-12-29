@@ -526,6 +526,23 @@ class Config(Bench):
         self.assertIn("live address", self.refused("--scratch", base, base=base, api=["/a"]))
         self.assertIn("internal", self.refused("--address", "internal", base=base, api=["/a"]))
 
+    def test_mistakes_in_what_is_set_aside(self) -> None:
+        app = {"base": "https://app.example.com", "internal": "http://192.0.2.10:8080", "marker": "m", "pages": ["/"]}
+        for bad in ("/api/seen", {"/api/seen": 1}, ["api/seen"], ["//cdn.example.com/a"], ["/api/*"], ["/api/seen?a=1"], ["/a#b"], [7]):
+            self.assertIn("ignore_writes", self.refused(**app, ignore_writes=bad), bad)
+        for bad in (["/api/me"], "/api/me", {"api/me": 401}, {"/api/*": 401}, {"/api/me?a=1": 401}, {"/api/me": "401"},
+                    {"/api/me": True}, {"/api/me": 200}, {"/api/me": 302}, {"/api/me": 600}, {"/api/me": [401, 403]}):
+            self.assertIn("expected", self.refused(**app, expected=bad), bad)
+        for bad in ("tiles.example.com", [""], ["https://tiles.example.com"], ["tiles.example.com:443"], ["tiles.example.com/a"],
+                    ["*.example.com"], ["tiles.example.com."], ["a, MAP * 192.0.2.1"], ["a b"], [7], ["192.0.2"], ["[2001:db8::1]"]):
+            self.assertIn("block_hosts", self.refused(**app, block_hosts=bad), bad)
+        # The app itself: every page would be "not measured", for a reason that looks like the network's.
+        for own in ("app.example.com", "APP.example.com", "192.0.2.10"):
+            self.assertIn("app's own", self.refused(**app, block_hosts=[own]))
+        self.assertIn("--scratch", self.refused("--scratch", "http://127.0.0.1:9", **app, block_hosts=["127.0.0.1"]))
+        fine = {**app, "ignore_writes": ["/api/seen"], "expected": {"/api/me": 401}, "block_hosts": ["tiles.example.com", "192.0.2.77"]}
+        self.assertEqual(perf_check.check_config({"example-app": fine}), {"example-app": fine})
+
     def test_an_unknown_app_or_no_config(self) -> None:
         config = self.config(base="https://app.example.com", api=["/a"])
         self.assertIn("example-app", run("other", "--config", str(config))[2])
@@ -708,6 +725,22 @@ class Compare(Bench):
             self.assertEqual(code, 2, other)
             self.assertIn("NOT COMPARED", out)
             self.assertNotIn("->", out)
+
+    def test_runs_with_different_blocked_hosts_are_not_compared(self) -> None:
+        def of(pages: bool = True, **cfg) -> dict:
+            return perf_check.new_run("example-app", "base", "https://app.example.com", cfg, perf_check.options(["x"]), pages)
+
+        def settings(*pages: bool, **cfg) -> dict:
+            return of(*pages, **cfg)["settings"]
+        plain, a, b = settings(), settings(block_hosts=["a.example.com"]), settings(block_hosts=["b.example.com", "A.example.com"])
+        self.assertNotIn("block_hosts", plain)  # so a run saved before there was such a key still compares
+        self.assertEqual(plain, settings(block_hosts=[], ignore_writes=["/api/seen"], expected={"/api/me": 401}))
+        self.assertEqual(plain, settings(False, block_hosts=["a.example.com"]))  # API routes only: no browser, no difference
+        self.assertEqual(b, settings(block_hosts=["a.example.com", "b.example.com", "a.example.com"]))
+        self.assertEqual(perf_check.differences({**of(), "settings": a}, {**of(), "settings": b}), ["settings"])
+        code, out = self.runs_of(seen(), seen(), settings=a)  # the earlier run blocked nothing
+        self.assertEqual(code, 2)
+        self.assertIn("NOT COMPARED: the two runs have a different settings", out)
 
     def test_a_missing_or_partial_number_is_shown_and_fails_the_comparison(self) -> None:
         failed = perf_check.failed_page("/", "desktop", "first", "HTTP 500")
@@ -996,6 +1029,217 @@ class RepeatVisits(Bench):
             self.run_app("--repeats", "1", base=s.base, health="/healthz", marker=MARK, pages=["/"])
         self.assertEqual({r["verdict"] for r in self.saved()[0]["pages"]}, {"NOT MEASURED"})
         self.assertEqual(s.paths().count("/"), 2)  # one per device
+
+
+@unittest.skipIf(MISSING, MISSING)
+class OutsideRequests(Bench):
+    """Requests that say nothing about the page. Chromium takes any name under .localhost to this machine by itself, so
+    each of these hosts is another origin of a local server, and the script launches the browser as it always does."""
+
+    KEYS = {"ignore_writes": ["/api/seen", "/api/log it"], "expected": {"/api/me": 401, "/api/broken": 401, "/api/cut": 401, "/api/off": 503},
+            "block_hosts": ["Tiles.localhost"]}
+    MAP = ("/map", "/map-frame", "/map-isolated", "/map-worker", "/map-shared", "/map-redirect", "/map-early", "/map-write")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        script, free = {"Content-Type": "text/javascript"}, {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "x-a"}
+        # Everything is found at both servers' paths, so a request that gets through is answered, and looks like a good one.
+        cls.tiles = Server({p: (200, "1", {**script, **free}) for p in ("/t", "/api/me", "/api/seen", "/cdn-cgi/rum")}
+                           | {"/frame": page("<script>fetch('/t?inside-its-own-frame')</script>")})
+        cls.tiles.routes["/api/me"] = (401, "no", free)
+        port = cls.tiles.httpd.server_address[1]
+        tiles, near, other = (f"http://{h}.localhost:{port}" for h in ("tiles", "mytiles", "other"))
+
+        def post(url: str) -> tuple:
+            return page(f"<script>fetch('{url}',{{method:'POST'}}).catch(()=>{{}})</script>")
+
+        def get(url: str) -> tuple:
+            return page(f"<script>fetch('{url}').then(r=>r.text()).catch(()=>{{}})</script>")
+
+        def hang_up(handler) -> None:
+            handler.close_connection = True
+
+        def worker(url: str) -> tuple:
+            return page(f"<script>new Worker('/post.js?'+encodeURIComponent('{url}'))</script>")
+
+        routes = {
+            "/healthz": healthy(),
+            "/rum": page("<script>fetch('/cdn-cgi/rum?',{method:'POST',keepalive:true});navigator.sendBeacon('/cdn-cgi/rum','1');"
+                         "const x=new XMLHttpRequest();x.open('POST','/cdn-cgi/rum');x.send('1')</script>"),
+            "/rum-longer": post("/cdn-cgi/rum/more"),
+            "/rum-put": page("<script>fetch('/cdn-cgi/rum',{method:'PUT'}).catch(()=>{})</script>"),
+            "/rum-elsewhere": post(f"{other}/cdn-cgi/rum"),
+            "/rum-worker": worker("/cdn-cgi/rum"),
+            "/signed-out": get("/api/me?full=1"),
+            "/signed-out-elsewhere": get(f"{other}/api/me"),
+            "/off": get("/api/off"),
+            "/other-status": get("/api/broken"),
+            "/cut": get("/api/cut"),
+            "/me-written": worker("/api/me"),
+            "/seen": post("/api/seen?item=1"),
+            "/seen-spaced": post("/api/log it"),
+            "/seen-and-more": page("<script>for (const p of ['/api/seen','/api/save']) fetch(p,{method:'POST'}).catch(()=>{})</script>"),
+            "/seen-longer": post("/api/seen/1"),
+            "/seen-elsewhere": post(f"{other}/api/seen"),
+            "/seen-worker": worker("/api/seen"),
+            "/post.js": (200, "fetch(decodeURIComponent(location.search.slice(1)),{method:'POST'})", script),
+            "/api/me": (401, "no", {}),
+            "/api/broken": (500, "no", {}),
+            "/api/off": (503, "no", {}),
+            "/api/cut": hang_up,
+            "/map": page(f"<img src={tiles}/t?image><div style='background:url({tiles}/t?background)'>x</div><script>"
+                         f"fetch('{tiles}/t?fetch',{{headers:{{'x-a':'1'}}}}).catch(()=>{{}});new WebSocket('{tiles}/t?socket');"
+                         f"const c=new AbortController();fetch('{tiles}/t?cancelled',{{signal:c.signal}}).catch(()=>{{}});setTimeout(()=>c.abort(),60)"
+                         "</script>"),
+            "/map-frame": page(f"<iframe src={tiles}/frame?of-the-blocked-host></iframe>"),
+            "/map-isolated": lambda h: page(f"<iframe src={cls.base.replace('127.0.0.1', 'frame.localhost')}/inner></iframe>"),
+            "/inner": page(f"<img src={tiles}/t?image-in-a-frame><script>new Worker('/w.js?in-a-frame')</script>"),
+            "/map-worker": page("<script>new Worker('/w.js?worker')</script>"),
+            "/w.js": lambda h: (200, "".join(f"try{{{code}}}catch(e){{}};" for code in (
+                f"fetch('{tiles}/t?{h.path.split('?')[1]}').catch(()=>{{}})", f"importScripts('{tiles}/t?import')",
+                f"new WebSocket('{tiles}/t?socket-in-a-worker')")), script),
+            "/map-shared": page("<script>new SharedWorker('/w.js?shared')</script>"),
+            "/map-redirect": page("<img src=/hop?image><iframe src=/hop?frame></iframe>"),
+            "/hop": lambda h: (302, "", {"Location": f"{tiles}/t?redirected-{h.path.split('?')[1]}"}),
+            "/map-early": page("home", f"<link rel=preload as=script href={tiles}/t?preload><link rel=prefetch href={tiles}/t?prefetch>"
+                                       "<script type=speculationrules>" + json.dumps({"prefetch": [
+                                           {"source": "list", "urls": [f"{tiles}/t?speculation"], "eagerness": "immediate"}]}) + "</script>"),
+            "/map-write": page(f"<script>fetch('{tiles}/t?posted',{{method:'POST'}}).catch(()=>{{}});"
+                               f"new Worker('/post.js?'+encodeURIComponent('{tiles}/t?posted-by-a-worker'))</script>"),
+            "/map-retry": page(f"<script>const again=()=>fetch('{tiles}/t?again').catch(()=>setTimeout(again,50));again()</script>"),
+            "/map-near": page(f"<img src={near}/t?near><img src={tiles.replace('tiles.', 'a.tiles.')}/t?below>"
+                              f"<img src='{other}/t?//tiles.localhost:{port}/'>"),
+            "/to-blocked": (302, "", {"Location": f"{tiles}/frame"}),
+        }
+        with cls.tiles, Server(routes) as s, mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):
+            cls.base, cls.server = s.base, s
+            cls.plain, _ = cls.measure(["/rum", "/rum-longer", "/rum-put", "/rum-elsewhere", "/rum-worker", "/signed-out", "/seen",
+                                        *cls.MAP])
+            cls.reached_plain, cls.tiles.seen[:] = list(cls.tiles.seen), []
+            cls.keyed, cls.out = cls.measure([p for p in routes if p.startswith(("/signed", "/off", "/other", "/cut", "/me-", "/seen"))],
+                                             **{k: v for k, v in cls.KEYS.items() if k != "block_hosts"})
+            cls.tiles.seen.clear()
+            cls.blocked, cls.out_blocked = cls.measure([*cls.MAP, "/map-retry", "/to-blocked"], **cls.KEYS)
+            cls.reached_blocked = list(cls.tiles.seen)
+            cls.near, _ = cls.measure(["/map-near"], **cls.KEYS)
+            cls.reached_near = cls.tiles.paths()
+            real = perf_check.Browser
+            with mock.patch.object(perf_check, "Browser", lambda hosts=(): real()):  # a browser that was not told
+                cls.tiles.seen.clear()
+                cls.untold, _ = cls.measure(["/map", "/map-shared"], **cls.KEYS)
+                cls.reached_untold = list(cls.tiles.seen)
+                with mock.patch.object(perf_check, "not_blocked", lambda ctx, hosts: []):  # and nobody noticed
+                    cls.leaky, _ = cls.measure(["/map", "/map-frame", "/map-worker"], **cls.KEYS)
+
+    @classmethod
+    def measure(cls, pages: list[str], **keys) -> tuple[dict[str, dict], str]:
+        with tempfile.TemporaryDirectory(dir=cls.tmp.name) as folder:
+            config, runs = Path(folder) / "config.json", Path(folder) / "runs"
+            config.write_text(json.dumps({"example-app": {"base": cls.base, "health": "/healthz", "marker": MARK, "pages": pages, **keys}}))
+            _, out, err = run("example-app", "--config", str(config), "--runs", str(runs), *QUICK)
+            assert not err, err
+            return {r["path"]: r for r in json.loads(next(runs.rglob("*.json")).read_text())["pages"]}, out
+
+    def clean(self, row: dict, *words: str) -> None:
+        self.assertEqual((row["verdict"], row["doubts"], row["why"]), ("pass", [], ""), row["path"])
+        for word in words:
+            self.assertIn(word, " ".join(row["notes"]))
+
+    def doubted(self, row: dict, *words: str) -> None:
+        self.assertEqual(row["verdict"], "NO VERDICT", row["path"])
+        for word in words:
+            self.assertIn(word, " ".join(row["doubts"]))
+
+    def test_the_analytics_write_of_a_cdn_is_a_note(self) -> None:
+        self.clean(self.plain["/rum"], "stopped POST /cdn-cgi/rum", "analytics")
+        self.assertEqual(self.plain["/rum"]["requests"], 1)
+
+    def test_only_that_write_on_the_pages_own_origin(self) -> None:
+        self.doubted(self.plain["/rum-longer"], "stopped POST /cdn-cgi/rum/more")
+        self.doubted(self.plain["/rum-put"], "stopped PUT /cdn-cgi/rum")
+        self.doubted(self.plain["/rum-elsewhere"], "stopped POST //other.localhost")
+        self.doubted(self.plain["/rum-worker"], "the page sent POST /cdn-cgi/rum")  # it got out, so it was not stopped
+
+    def test_an_expected_answer_is_a_note(self) -> None:
+        self.doubted(self.plain["/signed-out"], "/api/me?full=1 HTTP 401")
+        self.clean(self.keyed["/signed-out"], "/api/me?full=1 HTTP 401", "expected")
+        self.clean(self.keyed["/off"], "/api/off HTTP 503", "expected")
+        self.assertEqual(self.keyed["/signed-out"]["requests"], self.plain["/signed-out"]["requests"])
+
+    def test_expected_hides_nothing_else(self) -> None:
+        self.doubted(self.keyed["/other-status"], "/api/broken HTTP 500")
+        self.doubted(self.keyed["/cut"], "/api/cut net::ERR")
+        self.doubted(self.keyed["/signed-out-elsewhere"], "//other.localhost", "HTTP 401")
+        self.doubted(self.keyed["/me-written"], "the page sent POST /api/me", "/api/me HTTP 401")
+
+    def test_an_ignored_write_is_a_note(self) -> None:
+        self.doubted(self.plain["/seen"], "stopped POST /api/seen")
+        self.clean(self.keyed["/seen"], "stopped POST /api/seen", "ignore_writes")
+        self.clean(self.keyed["/seen-spaced"], "stopped POST /api/log%20it", "ignore_writes")
+
+    def test_ignore_writes_hides_nothing_else(self) -> None:
+        self.doubted(self.keyed["/seen-and-more"], "stopped POST /api/save")
+        self.assertNotIn("/api/seen", " ".join(self.keyed["/seen-and-more"]["doubts"]))
+        self.doubted(self.keyed["/seen-longer"], "stopped POST /api/seen/1")
+        self.doubted(self.keyed["/seen-elsewhere"], "stopped POST //other.localhost")
+        self.doubted(self.keyed["/seen-worker"], "the page sent POST /api/seen")
+
+    def test_a_blocked_host_gets_no_request(self) -> None:
+        asked = {p.split("?", 1)[1] for _, p, _ in self.reached_plain if "?" in p}
+        for way in ("image", "background", "fetch", "socket", "of-the-blocked-host", "inside-its-own-frame", "image-in-a-frame",
+                    "in-a-frame", "worker", "import", "socket-in-a-worker", "shared", "redirected-image", "redirected-frame",
+                    "preload", "prefetch", "speculation", "posted-by-a-worker"):
+            self.assertIn(way, asked)  # each way does reach the server when nothing blocks it
+        self.assertEqual(self.reached_blocked, [])
+
+    def test_a_page_with_a_blocked_host_keeps_its_verdict_and_says_what_is_missing(self) -> None:
+        for path in self.MAP:
+            row = self.blocked[path]
+            if path == "/map-shared":  # a shared worker's own script never reads as finished, with or without a blocked host
+                self.assertEqual(row["doubts"], self.plain[path]["doubts"])
+                self.assertIn("/w.js?shared", " ".join(row["doubts"]))
+            else:
+                self.clean(row)
+            for word in ("tiles.localhost", "bytes", "shift", "not in the numbers"):
+                self.assertIn(word, " ".join(row["notes"]))
+            self.assertEqual([f["url"] for f in row["files"] if f["url"].startswith("//tiles.")], [])
+        self.assertEqual({p: self.blocked[p]["requests"] for p in ("/map", "/map-frame", "/map-worker", "/map-redirect")},
+                         {"/map": 1, "/map-frame": 1, "/map-worker": 2, "/map-redirect": 3})
+        self.clean(self.blocked["/map-retry"], "never went quiet")
+        self.assertNotIn("request count", " ".join(self.blocked["/map-retry"]["notes"]))
+
+    def test_a_page_that_redirects_to_a_blocked_host(self) -> None:
+        self.assertEqual(self.blocked["/to-blocked"]["verdict"], "NOT MEASURED")
+        self.assertIn("redirected to tiles.localhost, which block_hosts blocks", self.blocked["/to-blocked"]["why"])
+
+    def test_only_that_very_host_is_blocked(self) -> None:
+        self.assertEqual(sorted(p.split("?")[1][:5] for p in self.reached_near), ["//til", "below", "near"])
+        self.assertEqual(self.near["/map-near"]["requests"], 4)
+
+    def test_a_browser_that_does_not_block_loads_nothing(self) -> None:
+        for row in self.untold.values():
+            self.assertEqual(row["verdict"], "NOT MEASURED")
+            self.assertIn("started without blocking tiles.localhost", row["why"])
+        self.assertEqual(self.reached_untold, [])
+
+    def test_a_request_that_got_through_is_a_doubt(self) -> None:
+        for row in self.leaky.values():
+            self.doubted(row, "tiles.localhost answered", "block_hosts")
+            self.assertNotIn("not in the numbers", " ".join(row["notes"]))
+
+    def test_a_repeat_visit_still_uses_the_cache(self) -> None:
+        asset = (200, "z" * 200_000, {"Cache-Control": "public, max-age=3600", "Content-Type": "text/css"})
+        body = f"<img src={self.tiles.base.replace('127.0.0.1', 'tiles.localhost')}/t>"
+        with Server({"/healthz": healthy(), "/": page(body, "<link rel=stylesheet href=/a.css>"), "/a.css": asset}) as s, \
+                mock.patch.object(perf_check, "DEVICES", perf_check.DEVICES[:1]):
+            code, out = self.run_app("--repeats", "1", base=s.base, health="/healthz", marker=MARK, pages=["/"], block_hosts=["tiles.localhost"])
+        rows = page_rows(self.saved()[0])
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(rows["/", "desktop", v]["requests"], rows["/", "desktop", v]["cached"]) for v in ("first", "repeat")], [(2, 0), (2, 1)])
+        self.assertEqual(s.paths().count("/a.css"), 1)
+        self.assertEqual(self.saved()[0]["settings"]["block_hosts"], ["tiles.localhost"])
 
 
 if __name__ == "__main__":
