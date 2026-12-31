@@ -54,7 +54,7 @@ These were current when this was written; each client's own documentation wins w
 - **Claude Code**: `claude mcp add --transport http <server> https://mcp.example.com/<server>/mcp`, with `--scope user` to have it in every project. `--transport sse` for the older transport. A header for every request goes in the config file, by hand, and never on the command line (see "Behind an access login").
 - **Claude (web and desktop apps)**: Settings, Connectors, "Add custom connector": a name and the URL. A server doing OAuth sends you through its sign-in when you connect.
 - **Codex**: in `~/.codex/config.toml`, a `[mcp_servers.<server>]` table with `url = "https://mcp.example.com/<server>/mcp"`.
-- **Antigravity**: its MCP config (`mcp_config.json`, opened from the MCP servers panel), an entry under `mcpServers` with `"serverUrl": "https://mcp.example.com/<server>/mcp"`.
+- **Antigravity** (as of December 2026): `~/.gemini/config/mcp_config.json`, or a plugin's `mcp_config.json`, an entry under `mcpServers` with `"serverUrl": "https://mcp.example.com/<server>/mcp"` (`url` also works). It speaks Streamable HTTP (`/mcp`) and **not** the older HTTP+SSE (`/sse`): an SSE-only server needs a stdio bridge such as `mcp-remote`.
 
 ## Behind an access login
 
@@ -70,4 +70,5 @@ Say which of these the repo's rules describe, if any, and stop there: changing a
 
 - **Claude Code**: `claude mcp list` shows each server as connected or failed; in a session, `/mcp` shows the server's status and its tools.
 - **Claude apps**: the connector's entry lists its tools once connected, and they appear in the chat's tools menu.
+- **Antigravity** (as of December 2026): in the App, Plugins, Installed, MCP Servers, which shows only with Settings, General, Interface Layout set to Software Engineering; in the CLI, `/mcp`; in the IDE, the "..." menu of the agent panel, then MCP Servers.
 - **Any client**: ask it to call a read-only tool (a status or list tool) and compare the answer with the `tools/list` output above. A tool count of zero with a "connected" status is a server that started without registering its tools: read the server's log, not the client's.

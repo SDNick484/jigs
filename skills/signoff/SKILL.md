@@ -80,7 +80,11 @@ Close the **Proven** ones without asking: that is what signoff was asked for. Us
 
 For each **Needs a look**, open the page and take it at phone width and at desktop width. Ask one question that a yes or a no answers, taken from the step ("do the columns match the list page?"), under the pictures. A yes closes the step, with the date and "the owner looked" as the evidence. A no is a finding: say what they said, and offer to file it.
 
-Use only a browser that is already signed in. If the page asks for a login, never sign in and never work around it: put the step in a sitting with the exact address and the question. A picture settles how something looks. How it feels in the hand, what it sounds like, and whether it works on a real phone are not in it.
+Use only a browser that is already signed in. If the page asks for a login, never sign in and never work around it: put the step in a sitting with the exact address and the question. In a remote session where the owner cannot sign in in the browser, a page that needs a login goes straight to a sitting, with no request to sign in there.
+
+As of December 2026, in Antigravity the pictures of a page that needs no login can be taken by the `browser` subagent and shown to the owner in a local conversation artifact. The limit above still holds: never in a repository, an issue, or a pull request.
+
+A picture settles how something looks. How it feels in the hand, what it sounds like, and whether it works on a real phone are not in it.
 
 ## 6. Group the rest into sittings
 

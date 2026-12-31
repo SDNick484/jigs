@@ -347,8 +347,8 @@ def find_one(root: Path, given: str | None, names: tuple[str, ...], what: str) -
         return hits[0]
     if not hits:
         raise SetupError(
-            f"{what}: no file named {' or '.join(names)} under {root}. The repo's CLAUDE.md should say "
-            f"where it is; pass it with --{what}."
+            f"{what}: no file named {' or '.join(names)} under {root}. The repo's agent rules file (CLAUDE.md, "
+            f"AGENTS.md, or GEMINI.md) should say where it is; pass it with --{what}."
         )
     raise SetupError(f"{what}: more than one candidate ({', '.join(hits)}); pass one with --{what}")
 

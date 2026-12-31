@@ -70,6 +70,8 @@ cd <overlay>/CATEGORY/PACKAGE
 DISTDIR="$scratch/distfiles" PORTAGE_TMPDIR="$scratch" FEATURES=test ebuild ./PACKAGE-VERSION.ebuild clean install
 ```
 
+Where the shell tool forbids `cd` (as of December 2026, Antigravity's `run_command`), leave that line out and set the command's working directory (`Cwd`) to `<overlay>/CATEGORY/PACKAGE`. Run the rest of the block as one command, so that `$scratch` is still set.
+
 `install` puts the files under `$scratch/portage/CATEGORY/PACKAGE-VERSION/image`, not on the system; look at what landed there against step 3. `ebuild` does not install build dependencies: a missing one is named, not installed.
 
 Report the last phase that completed: **fetch, unpack, compile, test, or install into a scratch root**. Never write "tested" for a phase that did not run. A package with no test suite says so, and a binary package's furthest phase is usually install, which shows the files, not that the program starts. `references/report-and-handoff.md` has the wording.

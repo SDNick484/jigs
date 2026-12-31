@@ -2,7 +2,7 @@
 
 The registry is the source of truth, and most repos have a test that fails when the registry and the README table disagree. That test is why the table is never the thing forgotten. Everything it does not check is.
 
-`scripts/assumption_map.py --base REF` finds the candidates; this is what they are and why each matters. The file names are the usual ones: the repo's `CLAUDE.md` says what it actually has.
+`scripts/assumption_map.py --base REF` finds the candidates; this is what they are and why each matters. The file names are the usual ones: the repo's agent rules file (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`) says what it actually has.
 
 ## Always
 
@@ -16,7 +16,7 @@ The registry is the source of truth, and most repos have a test that fails when 
 | README status table | The row per assumption | Usually test-enforced. |
 | README status paragraph | The "what has run on real hardware, what has not" summary near the top | Prose; the table test does not read it. |
 | README feature prose | A sentence beside a feature: "not yet checked on a real device" | It lives in the feature's section, not near any table. Search for the assumption's id. |
-| The repo's `CLAUDE.md` | The status section; a facts section headed "not yet verified" | It is the file that tells the next session what to trust, so a stale line here misleads the most. |
+| The repo's rules file (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`) | The status section; a facts section headed "not yet verified" | It is the file that tells the next session what to trust, so a stale line here misleads the most. |
 | Changelog | A line under the unreleased section: which run, which assumptions moved, what is still untried | A hardware run feels like "no code change". It changes what a user can rely on. |
 
 ## When the run touched them
