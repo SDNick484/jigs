@@ -34,9 +34,9 @@ class Probe(unittest.TestCase):
         (self.config / "plugins" / "installed_plugins.json").write_text(
             json.dumps({"version": 2, "plugins": {k: [{"scope": "user"}] for k in keys}}))
 
-    def run_probe(self, *args: str, **env: str) -> str:
+    def run_probe(self, *args: str, cwd: Path | None = None, **env: str) -> str:
         done = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env={**self.env, **env}, cwd=self.workspace)
+                              env={**self.env, **env}, cwd=cwd or self.workspace)
         self.assertEqual(done.returncode, 0, done.stderr)  # a missing guard never fails the run
         return done.stdout
 
@@ -129,6 +129,51 @@ class Probe(unittest.TestCase):
                 self.write(self.gemini / "plugins.json", content)
                 self.write(self.gemini / "config.json", content)
                 self.assertIn("No plugin named jigs found", self.in_antigravity())
+
+    def test_in_antigravity_a_relative_path_resolves_against_the_workspace(self) -> None:
+        # Relative to the folder that contains .agents/, not to .agents/ itself.
+        self.write(self.workspace / ".agents" / "plugins.json",
+                   {"entries": [{"path": "tools/plugins"}]})
+        self.write(self.workspace / "tools" / "plugins" / "jigs" / "plugin.json", {"name": "jigs"})
+        out = self.in_antigravity()
+        self.assertIn("looks installed", out)
+        self.assertIn(str(self.workspace / "tools" / "plugins" / "jigs"), out)
+
+    def test_in_antigravity_a_relative_path_under_agents_is_not_read_from_there(self) -> None:
+        self.write(self.workspace / ".agents" / "plugins.json", {"entries": [{"path": "tools/plugins"}]})
+        self.write(self.workspace / ".agents" / "tools" / "plugins" / "jigs" / "plugin.json", {})
+        self.assertIn("No plugin named jigs found", self.in_antigravity())
+
+    def test_in_antigravity_an_exclude_of_jigs_is_not_an_installed_plugin(self) -> None:
+        for exclude in (["jigs"], ["plugins/jigs"]):
+            with self.subTest(exclude=exclude):
+                self.write(self.workspace / ".agents" / "plugins.json", {"entries": [
+                    {"path": str(self.config / "clones" / "jigs"), "exclude": exclude}]})
+                self.assertIn("No plugin named jigs found", self.in_antigravity())
+                (self.workspace / ".agents" / "plugins.json").unlink()
+
+    def test_in_antigravity_a_subdirectory_of_a_worktree_finds_the_workspace_plugin(self) -> None:
+        # The main checkout has a .git directory; a linked worktree has a .git file.
+        (self.workspace / ".git").mkdir()
+        slug = self.workspace / ".worktrees" / "slug"
+        (slug / "skills" / "issue-queue").mkdir(parents=True)
+        (slug / ".git").write_text("gitdir: /elsewhere/.git/worktrees/slug\n")
+        self.write(self.workspace / ".agents" / "plugins" / "jigs" / "plugin.json", {"name": "jigs"})
+        out = self.run_probe("--harness", "antigravity", cwd=slug)
+        self.assertTrue(out.startswith("ABSENT         Antigravity"), out)
+        self.assertIn("looks installed", out)
+        self.assertIn(str(self.workspace / ".agents" / "plugins" / "jigs"), out)
+
+    def test_outside_any_repository_only_the_current_directory_is_read(self) -> None:
+        # Neither the parent nor the grandparent has a .git directory, so .agents above is not read.
+        parent = self.config / "outside"
+        here = parent / "here"
+        here.mkdir(parents=True)
+        self.write(parent / ".agents" / "plugins" / "jigs" / "plugin.json", {"name": "jigs"})
+        out = self.run_probe("--harness", "antigravity", cwd=here)
+        self.assertIn("No plugin named jigs found", out)
+        self.write(here / ".agents" / "plugins" / "jigs" / "plugin.json", {"name": "jigs"})
+        self.assertIn("looks installed", self.run_probe("--harness", "antigravity", cwd=here))
 
     def test_the_antigravity_flag_wins_over_an_inherited_claude_code_variable(self) -> None:
         out = self.run_probe("--harness", "antigravity", CLAUDECODE="1")
