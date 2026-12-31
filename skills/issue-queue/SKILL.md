@@ -55,7 +55,7 @@ Each file also gives the model for each tier, the branch prefix, and any lines t
 
 ### Check the guard
 
-The `jigs` plugin carries a guard that refuses the commands this skill's Limits forbid, but only the plugin install brings it: a copy of the skill uploaded to an account or copied by hand has the text and no guard. Your harness file says how to check (in Claude Code, `scripts/guard_probe.py`, which the guard stops when it is there; in a harness with no plugin hooks, there is nothing to check: `not available here`). Put the answer on the plan's `Guard:` line. When it is absent, say so in the plan with the reason the check gives; the run goes on, because the rules here hold without it.
+The `jigs` plugin carries a guard that refuses the commands this skill's Limits forbid, but only the plugin install brings it: a copy of the skill uploaded to an account or copied by hand has the text and no guard. Your harness file says how to check (with plugin hooks, as in Claude Code and Antigravity, run `scripts/guard_probe.py`, which the guard stops; without them: `not available here`). Put the answer on the plan's `Guard:` line. When it is absent, say so in the plan with the reason the check gives; the run goes on, because the rules here hold without it.
 
 ## 1. Work the queue
 
