@@ -2,6 +2,8 @@
 
 One reviewer per PR, started fresh. It gets what is below and nothing else: no summary of the fix, no account of what was tried, and no word on whether the tests pass. An author's explanation is convincing for the same reason the mistake was, and a reviewer who has read it checks the explanation and not the code.
 
+In Antigravity, start it with a new `invoke_subagent` call (`TypeName="self"`, `Workspace="inherit"`), never with `send_message` to the conversation of the agent that wrote the fix, and add to the brief: use file tools rather than shell reads, and `git -C <worktree>` and full paths rather than `cd` (or run_command's `Cwd`, seen in a session and not documented).
+
 ```text
 You are reviewing a change that is meant to close the findings below. You did not write it.
 Assume it does not work until you have shown that it does.

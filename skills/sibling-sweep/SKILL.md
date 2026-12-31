@@ -24,7 +24,7 @@ When it stops early, it says which repository, which step, the exact command and
 
 ## 0. Read the rules first, every run
 
-Read the project instructions, then, **for every candidate repository**, its `CLAUDE.md`, `CONTRIBUTING.md` and PR template. They differ between siblings more than expected; note per repository:
+Read the project instructions, then, **for every candidate repository**, its agent rules file (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`), `CONTRIBUTING.md` and PR template. They differ between siblings more than expected; note per repository:
 
 - the verification gate (the exact commands its CI runs);
 - which files are shared or generated and where they come from;
@@ -59,13 +59,16 @@ If the fixed part lives in a file some repository marks as shared or generated, 
 
 ## 3. Find the family by probing, not by remembering
 
+The helper scripts are in this skill's `scripts/`, not in any repository being swept. `<skill-dir>` is the directory holding this `SKILL.md`.
+
 ```sh
-python3 scripts/sweep_status.py --root <dir with every checkout> \
+python3 <skill-dir>/scripts/sweep_status.py --root <dir with every checkout> \
     --anchor '<glob>' (--has '<regex>' | --lacks '<regex>') [--marker <file that marks membership>]
 ```
 
 The candidates are **every repository the owner has**, taken from a listing made now (`gh repo list OWNER --limit 200`, or the session's own repository list), minus forks and archived ones. Never a list from memory, from notes, or from a document, including the shared repository's own list of its members: those are how a family of nine gets swept as five. Clone or fetch each candidate into one directory (one git operation at a time), default branch, up to date. With many repositories, a shallow clone is enough for the probe. Then:
 
+- In a remote environment whose GitHub token is scoped to a project, private reads and pushes may work only for repositories attached to the project. A candidate the token can't read is held and named, never `N/A`.
 - Every repository gets a row. `TODO` and `PARTIAL` are the work; `DONE` is "already has it"; `N/A` is "nothing to apply it to". A hand-kept list is how a wave reaches five repositories out of six.
 - `PARTIAL` means one repository has several files the change applies to and only some have it. Each file is its own piece of work.
 - `--marker` shows membership without filtering: a member whose name doesn't fit the usual pattern, and a non-member that has the anchor file, both show up. Whether those are in or out is the owner's decision; put it in the plan as a question.
@@ -81,7 +84,7 @@ The candidates are **every repository the owner has**, taken from a listing made
 
   A branch name is not proof: anyone can open a PR from a fork whose branch has the same name. It is the sweep's only when the head repository is `OWNER/REPO` itself **and** the author is the account you are signed in as. If the first command fails (an app's token has no user), it is the sweep's only when its number is in this sweep's own plan or report. Any other PR with that branch name is a name collision: the repository stays TODO, the PR goes in the plan with its author, and you never check out, fix, or build on its branch. When that branch is in `OWNER/REPO` itself (a collaborator's or a bot's), the sweep's push would go to it: hold the repository and ask the owner.
 
-Then check each default branch with `python3 scripts/ci_state.py OWNER/REPO ref:<default branch>`. A red default branch fails that repository's PR for a reason that is not the sweep's: hold that repository and say so.
+Then check each default branch with `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO ref:<default branch>`. A red default branch fails that repository's PR for a reason that is not the sweep's: hold that repository and say so.
 
 Last, look for work already in flight on the same files: list each candidate's open PRs (the command above) and the files they touch (`gh api --paginate repos/OWNER/REPO/pulls/<N>/files --jq '.[].filename'`). Another sweep or a feature branch editing the anchor files means two sets of PRs that conflict in every repository at once. Finish or merge the first, or ask the owner which goes first; don't start a second sweep across files an open one is still changing.
 
@@ -111,9 +114,14 @@ For each TODO or PARTIAL repository: a fresh branch from its up-to-date default 
 - The repository's full gate runs before anything is pushed.
 - Workers commit locally and never clone, push or open PRs. The orchestrator pushes one repository at a time and opens each PR, so the session that opens a PR is the one that reads its CI.
 
+To run workers at once:
+
+- **Claude Code:** one `Agent` call per repository, all in one message.
+- **Antigravity** (your tool list has `invoke_subagent`): one call with a batch, `Subagents=[...]`, each entry with `TypeName="self"`, `Workspace="inherit"`, a `Role`, the brief as `Prompt`, and `Model="inherit"` unless the owner opts into tiered models. Then end your turn and don't poll: a reply wakes you. Resume a worker with `send_message` to its conversation id. These names were written down from a session and are not in Google's documentation: trust your actual tool list where they disagree, and say what differed in the report.
+
 ## 7. Verify CI yourself
 
-For each PR, `python3 scripts/ci_state.py OWNER/REPO <PR>` until it is not `PENDING`. Add `--wait` and the command blocks until that PR's CI has finished (or nine minutes pass; run it again), which is one call per repository and not one per look.
+For each PR, `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO <PR>` until it is not `PENDING`. Add `--wait` and the command blocks until that PR's CI has finished (or nine minutes pass; run it again), which is one call per repository and not one per look. In Antigravity, run that `--wait` command with `run_command` as a background task and stop calling tools: its completion wakes you, so nothing holds the turn open or polls (seen in a session, not documented).
 
 - `GREEN`: done.
 - `REQUEUE`: a job was cancelled before any step ran. Re-run once with `--rerun-queued`; it is neither a pass nor a failure.
