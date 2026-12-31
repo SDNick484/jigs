@@ -54,7 +54,7 @@ These were current when this was written; each client's own documentation wins w
 - **Claude Code**: `claude mcp add --transport http <server> https://mcp.example.com/<server>/mcp`, with `--scope user` to have it in every project. `--transport sse` for the older transport. A header for every request goes in the config file, by hand, and never on the command line (see "Behind an access login").
 - **Claude (web and desktop apps)**: Settings, Connectors, "Add custom connector": a name and the URL. A server doing OAuth sends you through its sign-in when you connect.
 - **Codex**: in `~/.codex/config.toml`, a `[mcp_servers.<server>]` table with `url = "https://mcp.example.com/<server>/mcp"`.
-- **Antigravity** (as of December 2026): `~/.gemini/config/mcp_config.json`, or a plugin's `mcp_config.json`, an entry under `mcpServers` with `"serverUrl": "https://mcp.example.com/<server>/mcp"` (`url` also works). It speaks Streamable HTTP (`/mcp`) and **not** the older HTTP+SSE (`/sse`): an SSE-only server needs a stdio bridge such as `mcp-remote`.
+- **Antigravity** (as of December 2026): `~/.gemini/config/mcp_config.json`, or a plugin's `mcp_config.json`, an entry under `mcpServers` with `"serverUrl": "https://mcp.example.com/<server>/mcp"` (`url` also works, and is the key in Google's plugin examples). It speaks Streamable HTTP (`/mcp`) and **not** the older HTTP+SSE (`/sse`): an SSE-only server needs a stdio bridge such as `mcp-remote`.
 
 ## Behind an access login
 

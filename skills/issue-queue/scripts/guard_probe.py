@@ -18,7 +18,7 @@ So whatever this script prints is only seen when nothing stopped it, and it says
                  is and this session did not load it (started before the install, the plugin
                  turned off, or no python3). In Antigravity it comes from the plugin folders and
                  config files under ~/.gemini/config (ANTIGRAVITY_CONFIG_DIR overrides it) and
-                 the .agents folder of the current directory.
+                 the .agents folders from the current directory up to the main checkout.
   OFF            JIGS_GUARD=off is set in this environment: a registered guard lets every
                  command through, this one included.
   NOT_AVAILABLE  run by neither: this harness has no plugin hooks, and the skill's rules hold
@@ -81,8 +81,16 @@ def read_json(path: Path) -> dict:
 
 
 def registered(listing: Path) -> list[Path]:
-    """Folders of a jigs plugin that a plugins.json points at. Its shape is not documented."""
+    """Folders of a jigs plugin that a plugins.json points at.
+
+    The shape of plugins.json is not documented by Google: `entries`, `path`, `include_only` and
+    `exclude` are read as they appear in the files seen so far. A relative `path` in a workspace
+    `.agents/plugins.json` is resolved against the folder that contains `.agents/` (not
+    documented either; the global file resolves against its own folder, as before). An entry whose
+    `exclude` names jigs is skipped.
+    """
     found = []
+    base = listing.parent.parent if listing.parent.name == ".agents" else listing.parent
     entries = read_json(listing).get("entries")
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
@@ -90,12 +98,32 @@ def registered(listing: Path) -> list[Path]:
         only = entry.get("include_only")
         if isinstance(only, list) and only and PLUGIN not in only:
             continue
-        path = listing.parent / Path(entry["path"]).expanduser()
+        excluded = entry.get("exclude")
+        if isinstance(excluded, list) and any(
+                isinstance(name, str) and (name == PLUGIN or name.endswith(f"/{PLUGIN}"))
+                for name in excluded):
+            continue
+        path = base / Path(entry["path"]).expanduser()
         if path.name == PLUGIN:
             found.append(path)
         elif (path / PLUGIN).is_dir():
             found.append(path / PLUGIN)
     return found
+
+
+def workspace_folders(start: Path) -> list[Path]:
+    """The folders whose `.agents` may hold this workspace's plugins, nearest first.
+
+    Walks up from `start` and stops after the first ancestor whose `.git` is a directory (the main
+    checkout). A linked worktree has a `.git` file instead, which does not stop the walk, so a
+    probe run in `<workspace>/.worktrees/slug` still reaches `<workspace>/.agents`. With no such
+    ancestor, only `start` is checked. Whether Antigravity walks parent folders is not documented.
+    """
+    chain = [start, *start.parents]
+    for index, folder in enumerate(chain):
+        if (folder / ".git").is_dir():
+            return chain[: index + 1]
+    return [start]
 
 
 def turned_off(config: Path, folders: list[Path]) -> str | None:
@@ -116,11 +144,13 @@ def turned_off(config: Path, folders: list[Path]) -> str | None:
 
 def antigravity_state(env: dict[str, str]) -> str:
     config = Path(env.get("ANTIGRAVITY_CONFIG_DIR") or Path.home() / ".gemini" / "config")
-    workspace = Path.cwd() / ".agents"
-    folders = [root / "plugins" / PLUGIN for root in (config, workspace)]
+    agents = list(dict.fromkeys(folder / ".agents" for folder in workspace_folders(Path.cwd())))
+    roots = [config, *agents]
+    folders = [root / "plugins" / PLUGIN for root in roots]
     folders = [folder for folder in folders if folder.is_dir()]
-    for root in (config, workspace):
+    for root in roots:
         folders += registered(root / "plugins.json")
+    folders = list(dict.fromkeys(folders))
     off = turned_off(config, folders)
     if off:
         return (f"A plugin named {PLUGIN} looks disabled ({off}). Enable it (`agy plugin enable"
@@ -129,7 +159,8 @@ def antigravity_state(env: dict[str, str]) -> str:
         return (f"A plugin named {PLUGIN} looks installed ({folders[0]}) and did not answer: restart"
                 " the session, check that python3 is on the PATH Antigravity was started with, and"
                 f" check whether {PLUGIN} is disabled in {config / 'config.json'}.")
-    return (f"No plugin named {PLUGIN} found under {config} or {workspace}: the skill came from a copy"
+    searched = ", ".join(str(root) for root in roots)
+    return (f"No plugin named {PLUGIN} found under {searched}: the skill came from a copy"
             " without the hook. The install that carries it is the native Antigravity plugin from"
             " the jigs repository (its README, Install).")
 
