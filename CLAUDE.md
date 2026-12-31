@@ -15,8 +15,20 @@ a procedure that was first done by hand several times, with the lessons that wer
   plugin, listed by its own marketplace. Neither carries a `version`, so an install follows the
   commits on `main`; don't add one. `tests/test_plugin_manifest.py` checks them, and
   `claude plugin validate .` is the fuller check where Claude Code is installed.
-- `hooks/hooks.json` and `hooks/guard.py`: the plugin's one hook, which refuses the shell commands
-  `issue-queue`'s rules say a run never makes. It enforces those rules; it does not replace them,
+- `.antigravity-plugin/plugin.json`: the same repo as an Antigravity plugin. Its content equals
+  `.claude-plugin/plugin.json`, and it carries no `version` either. The same test checks it, and
+  `agy plugin validate .` is the fuller check where Antigravity's command line tool is installed.
+- `hooks.json` (repository root): registers the guard with Antigravity, which reads a plugin's
+  hooks from the root and not from `hooks/`. Claude Code reads `hooks/hooks.json` and not this one.
+  Its command is a relative path, because Antigravity runs a hook in the plugin's root.
+- `rules/AGENTS.md`: the rule Antigravity applies in every session while the plugin is enabled. It
+  holds the two pull request lines of the README's "Any session" section, word for word: change
+  both together (the test compares them). Rules for working on this repo don't go there.
+- `AGENTS.md` (repository root): includes this file for Antigravity sessions that edit this repo.
+  Write rules here, not there.
+- `hooks/hooks.json` and `hooks/guard.py`: the plugin's one hook, for Claude Code and (through the
+  root `hooks.json`) for Antigravity: one set of rules, and each harness's own input and output. It
+  refuses the shell commands `issue-queue`'s rules say a run never makes. It enforces those rules; it does not replace them,
   since a harness without the plugin has only the text. One rule, no merge by hand, holds for
   `sibling-sweep` too, told by the `.sweep/` folder that skill makes beside its checkouts. A rule added to the guard is one the skill
   already states, and `tests/test_guard.py` gets a case for it. The guard allows the call when it

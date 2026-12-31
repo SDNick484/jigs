@@ -2,9 +2,11 @@
 """Refuse the shell commands that issue-queue's rules, and sibling-sweep's about merging, say a run
 never makes, before they run.
 
-A Claude Code PreToolUse hook for the Bash tool (hooks/hooks.json). It reads the hook's JSON on
-stdin, and prints a decision only when a rule applies; otherwise it prints nothing and the call
-goes on as it would have.
+A PreToolUse hook for the shell tool of two harnesses: Claude Code's Bash (hooks/hooks.json) and
+Antigravity's run_command (hooks.json at the plugin's root). It reads the hook's JSON on stdin,
+tells from it which harness is asking, and prints a decision in that harness's form only when a
+rule applies. Otherwise it prints what lets the call go on as it would have: nothing for Claude
+Code, `{}` for Antigravity. The rules are the same in both.
 
 One rule holds everywhere, whether or not a skill is loaded:
 
@@ -44,7 +46,7 @@ push is not refused: restacking needs one on the run's own branches, and whose b
 cannot be read from the command. When the guard itself fails, the call is allowed: a broken
 guard must not stop work.
 
-The owner turns it off with JIGS_GUARD=off in the environment Claude Code starts in.
+The owner turns it off with JIGS_GUARD=off in the environment the harness starts in.
 """
 from __future__ import annotations
 
@@ -982,24 +984,55 @@ def check(command: str, cwd: str, depth: int = 0) -> Verdict | None:
     return asked
 
 
+def shell_call(event: dict, antigravity: bool) -> tuple[str, str]:
+    """(the command, the folder it runs in). An empty command when the tool is not the shell."""
+    if antigravity:
+        call = event["toolCall"]
+        if call.get("name") != "run_command":
+            return "", ""
+        args = call.get("args") or {}
+        # The documented field is the top-level `cwd`, the agent's default folder for commands. A `Cwd`
+        # among the tool's arguments was seen in a session in December 2026 and is not documented. It is
+        # this one command's folder, so it wins when it is there.
+        return args.get("CommandLine") or "", args.get("Cwd") or event.get("cwd") or os.getcwd()
+    if event.get("tool_name") != "Bash":
+        return "", ""
+    return (event.get("tool_input") or {}).get("command") or "", event.get("cwd") or os.getcwd()
+
+
+def answer(verdict: Verdict | None, antigravity: bool) -> str:
+    """What the harness reads on stdout. Empty when there is nothing to print."""
+    if antigravity:
+        if not verdict:
+            return "{}"  # a pass-through to the harness's own permission checks, not an approval
+        decision, reason = verdict
+        # `ask` is skipped once the owner has clicked "Always Allow"; `force_ask` always asks. No other
+        # key is printed: output Antigravity cannot read lets the call through.
+        return json.dumps({"decision": "force_ask" if decision == "ask" else decision, "reason": reason})
+    if not verdict:
+        return ""
+    decision, reason = verdict
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }})
+
+
 def main() -> int:
+    antigravity, verdict = False, None
     try:
         event = json.load(sys.stdin)
-        if os.environ.get("JIGS_GUARD", "").lower() in ("off", "0", "false", "no"):
-            return 0
-        command = (event.get("tool_input") or {}).get("command") or ""
-        if event.get("tool_name") != "Bash" or not re.search(r"\b(git|gh)\b|" + re.escape(PROBE), command):
-            return 0
-        verdict = check(command, event.get("cwd") or os.getcwd())
+        antigravity = isinstance(event, dict) and "toolCall" in event
+        if os.environ.get("JIGS_GUARD", "").lower() not in ("off", "0", "false", "no"):
+            command, cwd = shell_call(event, antigravity)
+            if re.search(r"\b(git|gh)\b|" + re.escape(PROBE), command):
+                verdict = check(command, cwd)
     except Exception:  # noqa: BLE001 - a guard that cannot decide lets the call through
-        return 0
-    if verdict:
-        decision, reason = verdict
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": decision,
-            "permissionDecisionReason": reason,
-        }}))
+        verdict = None
+    out = answer(verdict, antigravity)
+    if out:
+        print(out)
     return 0
 
 

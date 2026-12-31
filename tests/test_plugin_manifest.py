@@ -1,4 +1,5 @@
-"""The plugin and marketplace manifests (.claude-plugin/): they parse, agree, and cover every skill."""
+"""The plugin manifests, for Claude Code (.claude-plugin/) and for Antigravity (.antigravity-plugin/, and what it
+reads from the repository root): they parse, agree, and cover every skill."""
 from __future__ import annotations
 
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+ANTIGRAVITY = json.loads((ROOT / ".antigravity-plugin" / "plugin.json").read_text())
 MARKET = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
 
 
@@ -40,6 +42,52 @@ class Manifests(unittest.TestCase):
         for skill in (p.name for p in (ROOT / "skills").iterdir() if p.is_dir()):
             with self.subTest(skill=skill):
                 self.assertIn(f"skills/{skill}/SKILL.md", readme)
+
+
+
+class AntigravityPlugin(unittest.TestCase):
+    def test_the_manifest_equals_the_claude_code_one(self) -> None:
+        for key in ("name", "homepage", "repository"):
+            self.assertTrue(ANTIGRAVITY[key])
+        self.assertEqual(ANTIGRAVITY, PLUGIN)
+
+    def test_no_version_is_pinned(self) -> None:
+        self.assertNotIn("version", ANTIGRAVITY)
+
+    def test_the_root_hooks_file_runs_the_guard_before_every_shell_command(self) -> None:
+        hooks = json.loads((ROOT / "hooks.json").read_text())
+        # Each top-level key is a hook's name, and holds its events.
+        self.assertEqual(list(hooks), ["jigs-guard"])
+        self.assertEqual(list(hooks["jigs-guard"]), ["PreToolUse"])
+        (entry,) = hooks["jigs-guard"]["PreToolUse"]
+        self.assertEqual(entry["matcher"], "run_command")
+        (hook,) = entry["hooks"]
+        self.assertEqual(hook["type"], "command")
+        self.assertGreater(hook["timeout"], 0)
+        # Antigravity runs it in the plugin's root and expands no variable in it: a relative path.
+        program, script = hook["command"].split()
+        self.assertEqual(program, "python3")
+        self.assertTrue(script.startswith("./"), script)
+        self.assertTrue((ROOT / script).is_file())
+
+    def test_each_harness_has_its_own_hooks_file(self) -> None:
+        # Claude Code reads hooks/hooks.json, whose top-level key is "hooks"; the root file must not look like one.
+        self.assertIn("hooks", json.loads((ROOT / "hooks" / "hooks.json").read_text()))
+        self.assertNotIn("hooks", json.loads((ROOT / "hooks.json").read_text()))
+        self.assertNotIn("hooks", PLUGIN)
+
+    def test_the_rule_it_brings_is_the_two_lines_of_the_readme(self) -> None:
+        rules = [ln for ln in (ROOT / "rules" / "AGENTS.md").read_text().splitlines() if ln.startswith("- ")]
+        section = (ROOT / "README.md").read_text().split("### Any session: two lines", 1)[1]
+        block = re.search(r"```markdown\n(.*?)\n```", section, re.S)
+        self.assertEqual(rules, block.group(1).splitlines())
+        self.assertEqual(len(rules), 2)
+
+    def test_the_root_agents_file_includes_the_rules_of_this_repository(self) -> None:
+        text = (ROOT / "AGENTS.md").read_text()
+        self.assertIn("@[CLAUDE.md](./CLAUDE.md)", text.splitlines())
+        self.assertIn("read that file", text)
+        self.assertTrue((ROOT / "CLAUDE.md").is_file())
 
 
 if __name__ == "__main__":
