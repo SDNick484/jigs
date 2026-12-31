@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
 ANTIGRAVITY = json.loads((ROOT / ".antigravity-plugin" / "plugin.json").read_text())
 MARKET = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+# Antigravity loads this many bytes of a skill's body, and of a rule file, and leaves out the rest without saying so.
+ANTIGRAVITY_BYTES = 24_000
 
 
 class Manifests(unittest.TestCase):
@@ -88,6 +90,29 @@ class AntigravityPlugin(unittest.TestCase):
         self.assertIn("@[CLAUDE.md](./CLAUDE.md)", text.splitlines())
         self.assertIn("read that file", text)
         self.assertTrue((ROOT / "CLAUDE.md").is_file())
+
+    def assert_loads_whole(self, name: str, text: str) -> None:
+        size = len(text.encode("utf-8"))
+        self.assertLessEqual(size, ANTIGRAVITY_BYTES,
+                             f"{name} is {size} bytes; Antigravity loads only the first {ANTIGRAVITY_BYTES}")
+
+    def test_every_skill_body_is_loaded_whole(self) -> None:
+        files = sorted((ROOT / "skills").glob("*/SKILL.md"))
+        self.assertTrue(files)
+        for path in files:
+            name = path.relative_to(ROOT).as_posix()
+            with self.subTest(skill=name):
+                # The body is all that follows the frontmatter's closing line. `agy plugin validate .` strips the
+                # blank lines around it first, so this count is a byte or two higher than the one it prints.
+                front = re.match(r"---\n.*?\n---\n", path.read_text(encoding="utf-8"), re.S)
+                self.assertIsNotNone(front, "SKILL.md starts with frontmatter")
+                self.assert_loads_whole(f"the body of {name}", front.string[front.end():])
+
+    def test_every_rule_file_is_loaded_whole(self) -> None:
+        # CLAUDE.md is one of them: the root AGENTS.md includes it.
+        for name in ("rules/AGENTS.md", "CLAUDE.md"):
+            with self.subTest(rule=name):
+                self.assert_loads_whole(name, (ROOT / name).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

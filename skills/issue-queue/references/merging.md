@@ -26,7 +26,7 @@ python3 <skill-dir>/scripts/landed.py OWNER/REPO --opened <every PR this run has
 - `OPEN` (and `LANDED` for what the ledger already shows as merged): go on.
 - `LANDED` for a PR the ledger does not show as merged: the owner merged it. Run `ledger_check.py`, go on only on `OK`, and do `after-merge.md` for it first, from "Before any rebase": what you were about to push may sit on it.
 - `NOT_ON_DEFAULT`: stop pushing. A PR merged into another branch; offer the repair in `after-merge.md` first, since every push on top of it adds to what the repair PR has to carry.
-- `RETARGETED`: a PR pointed at another branch and has just been moved to the default branch. Do what step 1g says for it (CI again, its description).
+- `RETARGETED`: a PR pointed at another branch and has just been moved to the default branch. Its checks ran against the old base, so read `ci_state.py` for it again, look for a conflict with the default branch, correct any sentence in its description that names the old base, and say in the report that it was moved.
 - `CLOSED`: the owner closed it. Ask before pushing anything that sits on it.
 
 It costs one API call per PR. Why: on 2026-12-11 a session stacked seven PRs, said it would move each to the default branch as the one below merged, and had nothing that looked. The owner merged five within six minutes; four of them merged into the branch below. The session noticed about seven hours later, while opening the seventh, and the owner got one merge of 92 commits where five small ones were expected. A read before the next push would have shown the second as `NOT_ON_DEFAULT` within minutes, and one before any of them would have moved every stacked base to the default branch (`RETARGETED`) before a merge could go wrong.
@@ -41,7 +41,7 @@ Merging is one command, so that it is done the same way every time and the check
 python3 <skill-dir>/scripts/merge_pr.py OWNER/REPO <PR> --head <branch from the ledger> --apply
 ```
 
-It refuses unless the PR is open, is this run's branch (in this repository, not a fork's branch of the same name), targets the default branch, has no conflict, `ci_state.py` says `GREEN` for the exact commit it then merges, and GitHub says the default branch's rules are met (its `mergeable_state`; the owner's token can often bypass a required review or check, so GitHub accepting the merge would not show that they were). It merges with a merge commit and confirms the merge landed. `REFUSED` is final for this run: never merge that PR another way (the web API by hand, a squash, an administrator override). Without `--apply` it only says what it would do. Its `--method` and `--at` options are for a sweep over many repositories, whose PRs nothing is stacked on: a queue run never passes `--method`, because a squash rewrites what the next branch sits on.
+It refuses unless the PR is open, is this run's branch (in this repository, not a fork's branch of the same name), targets the default branch, has no conflict, `ci_state.py` says `GREEN` for the exact commit it then merges, and GitHub says the default branch's rules are met (its `mergeable_state`; the owner's token can often bypass a required review or check, so GitHub accepting the merge would not show that they were). It merges with a merge commit and confirms the merge landed. `REFUSED` is final for this run: never merge that PR another way (the web API by hand, a squash, an administrator override). Without `--apply` it only says what it would do. Its `--method` and `--at` options are for a sweep over many repositories, whose PRs nothing is stacked on: a queue run never passes `--method`, because a squash rewrites what the next branch sits on and brings the conflicts back.
 
 The loop:
 
@@ -60,7 +60,7 @@ These stay open and go in the report with the reason. The run merging for the ow
 
 - `merge_pr.py` printed `REFUSED`, whatever the reason (a required review, a conflict, CI not green, no CI).
 - The branch changed the installer and it was not rehearsed (`installer-rehearsal.md`).
-- A check failed and later passed with no code change between (step 1f's finding), and the cause is not fixed.
+- A check failed and later passed with no code change between (step 1f's finding), and the cause is not fixed. A test that passes and then fails is telling you about a race or an ordering dependency.
 - The issue or the repo's rules say a person reviews or decides something about the result.
 - The worker reported something it could not do, or the PR description says the issue was not fully met.
 - Anything stacked on a PR in this list: its branch contains the held commits, so merging it would land them.

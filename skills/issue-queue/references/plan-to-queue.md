@@ -47,6 +47,8 @@ Combine tasks when writing the issues, not when running them:
 - Combine tasks too small to be worth a review each.
 - Split a task that has two independent halves, if that puts them in different lanes.
 
+Point an issue at its task in the plan instead of pasting the task. Copying the task block gives two texts that drift.
+
 ## Writing dependencies so the run can go wide
 
 A plan lists tasks in an order that makes sense to read. That order is rarely the dependency graph. For each task ask two questions.

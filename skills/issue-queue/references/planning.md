@@ -9,7 +9,7 @@ Apply in this order; the first that matches decides the group.
 3. **Publishes or tags** (PyPI, a release tag, a deploy) even if the prose doesn't say "owner": **needs the owner**, placed last. A publish is irreversible, and what it should contain depends on what else merges first.
 4. **Header `Runs after: #N` with #N still open**, or prose "run after #N": **blocked on #N**.
 5. **Header `Builds on: #N`**: if #N is merged, ignore the line. If #N is in this run or has an open PR that may be a base, this issue **stacks on #N** and runs in #N's lane. If #N is not in this run and every open PR for it is marked `never a base`, this issue is **blocked on #N** until one of them merges: never start it from a fork's branch or from a PR so marked (`SKILL.md`, 1b). If #N is held (blocked, or needs the owner), this issue is held with it.
-6. **Premise at risk**: another open issue's outcome can invalidate this one's design. Signs: `scan_queue.py` lists a shared identifier (an assumption id, a field name, a tool name) between the two, and the other issue verifies, measures or decides that identifier. Read both passages; if the other issue says this one would need rethinking, it is **blocked on** that issue. If it only adds to the same files, it is a collision (below), not a dependency.
+6. **Premise at risk**: another open issue's outcome can invalidate this one's design. Signs: `scan_queue.py` lists a shared identifier (an assumption id, a field name, a tool name) between the two, and the other issue verifies, measures or decides that identifier. Read both passages; if the other issue says this one would need rethinking, it is **blocked on** that issue. If it only adds to the same files, it is a collision (below), not a dependency. Example: #30 builds on assumption `H-FIXIT`; #31 says if `fixit` is missing on the real hubs "the fix-a-device issue needs rethinking". Neither cites the other by number; the shared identifier `H-FIXIT` is the link, and `scan_queue.py` prints it.
 7. Otherwise: **can run now**.
 
 `Runs after` and `Builds on` answer different questions. `Runs after` waits for something only a merge or a person can settle: a decision, a measurement, a release. `Builds on` needs code that will exist as soon as the other worker commits, so waiting for the owner to merge would only idle a worker. When the prose says "after #N" without saying which, ask what it needs from #N: its code, or its outcome.
@@ -17,6 +17,13 @@ Apply in this order; the first that matches decides the group.
 `Needs the owner: at the end` (a gate after the PR exists, such as pushing a tag after merge) does not hold an issue: run it to the PR and put the gated step in the report.
 
 When the header is missing, say "planned from the prose" next to that issue in the plan.
+
+### Pull requests marked `never a base`
+
+`scan_queue.py` marks them in two kinds:
+
+- `It counts as work in progress` (a collaborator's PR from a fork, or a bot's from a branch here): its issue is in progress like any other. An issue that `Builds on` that one is blocked on #N until that PR merges, not stacked.
+- `Not counted as work in progress` (anyone else's PR): sort the issue it says it closes as if it had no PR, and name the PR in the plan as not counted.
 
 ## Lanes and collisions
 
@@ -28,9 +35,9 @@ For each pair of runnable issues, decide which case it is. The question is alway
 | Append points only | The common files are lists both add to, **one entry per line**: a table row, a changelog bullet, a route or tool registration, a name in a registry, a numbered step | Same time, from `main`; stack the finished branches in merge order and resolve the appends once |
 | Same code | Both change the body of the same existing function, the same schema, the same config block; both extend the same paragraph or the same one-line list; or one has `Builds on` the other | One lane, in order; the second starts from the first's finished branch |
 
-Open the shared spot and look at its shape before calling it an append point. Git merges two additions on different lines by itself and conflicts on two edits to the same line, so a sentence listing every flag, or an enum written on one line, conflicts once per branch however small each change is. One run resolved about twenty such conflicts by hand across seven branches, all from four spots of this kind. When three or more issues share such a spot, offer a prep PR first: one row or one item per line, and a heading per issue where each will add a section. It is a PR like any other; the run never writes to the default branch to prepare it.
+Open the shared spot and look at its shape before calling it an append point. A paragraph that several issues each extend, or a list written on one line, is the same code: every branch rewrites the same lines. Put those issues in one lane, or offer the owner a small first PR that turns the spot into a table or a one-per-line list, and run the rest after it merges. Git merges two additions on different lines by itself and conflicts on two edits to the same line, so a sentence listing every flag, or an enum written on one line, conflicts once per branch however small each change is. One run resolved about twenty such conflicts by hand across seven branches, all from four spots of this kind. When three or more issues share such a spot, offer a prep PR first: one row or one item per line, and a heading per issue where each will add a section. It is a PR like any other; the run never writes to the default branch to prepare it.
 
-If you cannot tell whether a shared file is an append point or the same code, treat it as the same code. A lane that was not needed costs a few minutes; a parallel edit that was not safe costs a hand-merged conflict and a review that can't trust it.
+If you cannot tell whether a shared file is an append point or the same code, treat it as the same code. A lane that was not needed costs a few minutes; a parallel edit that was not safe costs a hand-merged conflict and a review that can't trust it. Two agents rewriting one function in parallel produce a conflict that has to be resolved by guessing what both meant; a lane costs minutes and removes the guess.
 
 A lane is a chain: `#12 → #13 → #15`. Lanes that share nothing run at the same time. A lane can fork: `#13` and `#14` both build on `#12` and are disjoint from each other, so both start when `#12`'s worker commits. Stacked branches merge bottom first; say so in the plan.
 
@@ -38,7 +45,7 @@ Collect, per runnable issue, the append points it will touch: what the issue nam
 
 - The merge order in the plan is provisional until every worker has reported. Reorder when the work says so: a branch that came back smaller than expected (documentation only, say) moves to the bottom, where it merges first and stops blocking the branches that were stacked on it. Slots already handed out keep their numbers. Say in the report that the order changed and why.
 - Stack when two or more runnable issues share an append point. Merge order: the smallest and most independent first, the one most likely to need review rework last (rework low in a stack forces restacking everything above it).
-- Hand out numbered slots in merge order: next free checklist step, next migration number. Write them into each worker's brief so no two branches write the same "step 10".
+- Hand out numbered slots in merge order: next free checklist step, next migration number. Write them into each worker's brief so no two branches write the same "step 10": an issue's own number is a suggestion written before other work landed.
 - A single runnable issue needs no stack, but still check its append points against open PRs and against issues that will run later (they tell the owner where the next conflict will be).
 - When the plan stacks anything (a lane of two or more, or branches stacked for their append points) and `scan_queue.py` printed `delete branches on merge: off`, add a **Suggestion** line to the plan: turn on "Automatically delete head branches" (Settings, General). With it on, when a PR merges and its branch is deleted, GitHub moves any PR that pointed at that branch to the default branch, so a base typed by hand outside the scripts heals itself instead of merging into the branch below. It is the owner's setting: the run never changes it (Limits). The script reads it from `gh api repos/OWNER/REPO -q .delete_branch_on_merge`; GitHub shows it only to a token that can administer the repository, so `unknown` gets no suggestion, only a mention. Why: both stacks that merged into their own branches (2026-12-02 and 2026-12-11) were in repositories with it off.
 

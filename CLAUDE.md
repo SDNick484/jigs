@@ -11,6 +11,9 @@ a procedure that was first done by hand several times, with the lessons that wer
   `description` that says when to use it), plus optional `references/` for detail the main file
   links to and `scripts/` for steps that must run the same way every time. A skill's tests live in
   `skills/<name>/tests/`.
+- Every `SKILL.md` body (what follows the frontmatter) and every rule file (`rules/AGENTS.md`, and this
+  file) stays under 24,000 bytes, which `tests/test_plugin_manifest.py` enforces, because Antigravity
+  loads no more than that and says nothing about the rest.
 - `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`: the repo as one Claude Code
   plugin, listed by its own marketplace. Neither carries a `version`, so an install follows the
   commits on `main`; don't add one. `tests/test_plugin_manifest.py` checks them, and
