@@ -45,6 +45,8 @@ Steps 2, 3 and 6 carry three lessons from one run of twenty-four workers. Worker
 
 The harness lines are copied in only for the harness the run is on. A rule that keeps one harness from stalling can be impossible in another: "read files with your file tools, not the shell" suits a harness that asks a person to approve shell commands, and cannot be followed in one that reads files through its shell.
 
+The repo's rules win over this skill where they disagree. They are why the skill works in sibling repos without edits: the skill knows the shape of the work, the repo knows its rules.
+
 ## Part 2: one worker's brief
 
 ```text
@@ -60,6 +62,10 @@ First read the run's rules at <clone>/.worktrees/shared-rules.md, then the issue
 ```
 
 ## Orchestrator setup per worker
+
+The setup rules come from the hand run's failures: a shared editable install testing the wrong checkout, shallow clones breaking rebases, and a git proxy that allows two concurrent operations per repo.
+
+The orchestrator runs the gate itself first (step 1a). CI being green says the code is fine; it does not say this machine can run the gate. A missing tool (a display server, a compiler, a browser) shows up here once, not in every worker.
 
 One worktree per runner, the orchestrator included. When you build or test something yourself while workers are out (a check of your own, a fix on a branch below a running task), do it in a worktree of its own, never in one a worker is still using: in one build, the orchestrator's verification builds ran in the checkout an implementer was building in, and each clobbered the other's build output.
 
@@ -85,6 +91,8 @@ gh api repos/<OWNER/REPO>/issues/<N> -q .body > <path>/.queue/ISSUE.md
 `<base-branch>` is a branch this run made, or the branch of an open PR that may be a base (`SKILL.md`, 1b). Never fetch a fork's branch or `pull/<N>/head` for it, and never use a PR `scan_queue.py` marks `never a base`: the `pip install` and the import below that line run whatever the branch contains, on this machine.
 
 `--path-format=absolute` matters: without it git prints `.git/info/exclude` relative to `<clone>`, and from any other directory the two lines after it read and write a different file (or another repository's). The exclude file is shared by every worktree of the clone, so both entries are written once.
+
+Everything a worker writes outside git goes under its own `.queue/`: a shared scratch folder lets one worker's gate log overwrite another's.
 
 Saving the issue body during setup means no worker calls the API: one fewer command per worker, and one fewer thing to hit the proxy's limit.
 
@@ -128,6 +136,8 @@ On resuming (a compacted context, a new session, or the owner saying "merged"), 
 
 ## Pre-push check (step 1e, before pushing a branch or building on it)
 
+A worker saying it is done is a claim. This is the check that it stayed in its lane and wrote the PR description, and staying in lane is what makes running lanes side by side safe.
+
 ```sh
 python3 <skill-dir>/scripts/prepush_check.py <path> --base <started from> --issue <N> \
     --forbid '<pattern>' --other-lane '<pattern>' --require '<pattern>' --installer '<pattern>'
@@ -155,7 +165,9 @@ python3 <skill-dir>/scripts/open_pr.py <OWNER/REPO> --head <branch> --title '<ti
 
 It reads the default branch from the repository, opens the PR against it, reads the base back from GitHub and prints `OPENED #N <branch> against <default branch>`. If the branch already has an open PR it prints `EXISTS` and opens nothing; one that points at another branch is moved to the default branch first, and the line says what it was against. `REFUSED` gives the reason: GitHub's, or that someone else opened a PR from this branch. That PR is not the run's, whatever it says: don't adopt it, don't edit it, and tell the owner. The one exception: when the line says GitHub did not say which account this is and the ledger has that PR's number, it is the run's own; check its base with `landed.py --opened`. `description differs` on an `EXISTS` line means the PR's text is not what the pre-push check read: compare them before going on. Not `gh pr create --base ...` and not the API by hand: when the base is typed, the branch a stacked branch started from is the name at hand, and it is the wrong one.
 
-Why a script for one API call: on 2026-12-02 a session opened five PRs for five issues that changed the same lines, the first against the default branch and each of the other four against the branch below it, each base typed by hand. The descriptions said GitHub would move each PR to the default branch as the one below merged. The repository did not delete merged branches, so nothing moved: all five showed as merged, and the default branch had the first one only. It took a sixth PR to bring the other four in. The same check runs once more before the report (`landed.py --opened`, step 1g), because a PR can also be opened or retargeted outside this script.
+Why a script for one API call: on 2026-12-02 a session opened five PRs for five issues that changed the same lines, the first against the default branch and each of the other four against the branch below it, each base typed by hand. The descriptions said GitHub would move each PR to the default branch as the one below merged. The repository did not delete merged branches, so nothing moved: all five showed as merged, and the default branch had the first one only. It took a sixth PR to bring the other four in. The same check runs once more before the report (`landed.py --opened`, step 1g), because a PR can also be opened or retargeted outside this script: the report's merge steps are only true if every base is the default branch, and a wrong one found now costs one command, while one found after the owner has merged costs a repair PR.
+
+Stacking is about what a branch contains, never about where its PR points. The cost: each PR's diff shows the commits of the PRs below it until they merge.
 
 A PR whose base is another PR's branch is merged into that branch, not into the default one. GitHub moves such a PR to the default branch only if the branch below it is deleted when it merges, which depends on a repository setting (delete branches on merge) that many repositories leave off. The skill does not rely on it and does not change it; the plan suggests it when a run stacks and it is off (`planning.md`). If the owner turns it on, merged branches are tidied away, a base typed by hand somewhere else is moved when the branch below merges, and nothing else here changes.
 
