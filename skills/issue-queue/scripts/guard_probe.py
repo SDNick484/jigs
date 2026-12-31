@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
 """Tell, from inside a session, whether the jigs guard reads its shell commands.
 
-Usage: guard_probe.py
+Usage: guard_probe.py [--harness antigravity]
 
-Run it as a shell command of the session being checked (in Claude Code, through the Bash tool).
+Run it as a shell command of the session being checked (in Claude Code through the Bash tool, in
+Antigravity through run_command).
 The guard (hooks/guard.py in the jigs plugin) knows this command and stops it before it runs,
 with a reason that starts `jigs guard: PRESENT`. That stop is the answer: the hook is registered
 in this session, python3 starts it, and its decisions reach the session.
 
 So whatever this script prints is only seen when nothing stopped it, and it says why:
 
-  ABSENT         Claude Code ran it and no guard stopped it: the hook is not registered in this
-                 session. A hint follows, from Claude Code's list of installed plugins: either no
-                 plugin named jigs is installed (the skill came from a copy without hooks/, such
-                 as a skill uploaded to a Claude account), or one is and this session did not
-                 load it (started before the install, the plugin turned off, or no python3).
+  ABSENT         Claude Code or Antigravity ran it and no guard stopped it: the hook is not
+                 registered in this session. A hint follows. In Claude Code it comes from the list
+                 of installed plugins: either no plugin named jigs is installed (the skill came
+                 from a copy without hooks/, such as a skill uploaded to a Claude account), or one
+                 is and this session did not load it (started before the install, the plugin
+                 turned off, or no python3). In Antigravity it comes from the plugin folders and
+                 config files under ~/.gemini/config (ANTIGRAVITY_CONFIG_DIR overrides it) and
+                 the .agents folder of the current directory.
   OFF            JIGS_GUARD=off is set in this environment: a registered guard lets every
                  command through, this one included.
-  NOT_AVAILABLE  not run by Claude Code (no CLAUDECODE in the environment): this harness has
-                 no plugin hooks, and the skill's rules hold as text only.
+  NOT_AVAILABLE  run by neither: this harness has no plugin hooks, and the skill's rules hold
+                 as text only.
+
+Antigravity is recognised by `--harness antigravity`, which is the reliable way, or by
+ANTIGRAVITY_APP_DATA_DIR in the environment. That variable was seen in a session and is not
+documented, so it is only a second signal. The flag wins over CLAUDECODE, which a session
+started from a Claude Code shell would inherit.
 
 What it cannot tell: whether the guard that answered is the current one, or whether another
-session or machine has it. The hint after ABSENT reads a file Claude Code keeps for itself, so
-it is a hint, not a verdict.
+session or machine has it. The hint after ABSENT reads files the harness keeps for itself, some
+of them in shapes it does not document, so it is a hint, not a verdict.
 
 Exit code: always 0. A missing guard is told to the owner in the plan; it does not stop a run.
 """
@@ -62,10 +71,86 @@ def hint() -> str:
             " (its README, Install).")
 
 
-def probe(env: dict[str, str]) -> str:
+def read_json(path: Path) -> dict:
+    """The object in a JSON file, or an empty one when it is missing, unreadable, or not an object."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def registered(listing: Path) -> list[Path]:
+    """Folders of a jigs plugin that a plugins.json points at. Its shape is not documented."""
+    found = []
+    entries = read_json(listing).get("entries")
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            continue
+        only = entry.get("include_only")
+        if isinstance(only, list) and only and PLUGIN not in only:
+            continue
+        path = listing.parent / Path(entry["path"]).expanduser()
+        if path.name == PLUGIN:
+            found.append(path)
+        elif (path / PLUGIN).is_dir():
+            found.append(path / PLUGIN)
+    return found
+
+
+def turned_off(config: Path, folders: list[Path]) -> str | None:
+    """The file that says jigs is disabled, or None."""
+    settings = read_json(config / "config.json").get("plugins")
+    mine = settings.get(PLUGIN) if isinstance(settings, dict) else None
+    if isinstance(mine, dict) and mine.get("enabled") is False:
+        return str(config / "config.json")
+    for folder in folders:
+        for manifest in (folder / "plugin.json", folder / ".antigravity-plugin" / "plugin.json"):
+            if read_json(manifest).get("disabled") is True:
+                return str(manifest)
+        hook = read_json(folder / "hooks.json").get("jigs-guard")
+        if isinstance(hook, dict) and hook.get("enabled") is False:
+            return str(folder / "hooks.json")
+    return None
+
+
+def antigravity_state(env: dict[str, str]) -> str:
+    config = Path(env.get("ANTIGRAVITY_CONFIG_DIR") or Path.home() / ".gemini" / "config")
+    workspace = Path.cwd() / ".agents"
+    folders = [root / "plugins" / PLUGIN for root in (config, workspace)]
+    folders = [folder for folder in folders if folder.is_dir()]
+    for root in (config, workspace):
+        folders += registered(root / "plugins.json")
+    off = turned_off(config, folders)
+    if off:
+        return (f"A plugin named {PLUGIN} looks disabled ({off}). Enable it (`agy plugin enable"
+                f" {PLUGIN}` where you have agy) and start a new session.")
+    if folders:
+        return (f"A plugin named {PLUGIN} looks installed ({folders[0]}) and did not answer: restart"
+                " the session, check that python3 is on the PATH Antigravity was started with, and"
+                f" check whether {PLUGIN} is disabled in {config / 'config.json'}.")
+    return (f"No plugin named {PLUGIN} found under {config} or {workspace}: the skill came from a copy"
+            " without the hook. The install that carries it is the native Antigravity plugin from"
+            " the jigs repository (its README, Install).")
+
+
+def antigravity_hint(env: dict[str, str]) -> str:
+    try:
+        state = antigravity_state(env)
+    except Exception:  # noqa: BLE001 - a hint that cannot be worked out must not fail the run
+        state = "Could not read Antigravity's plugin folders to say why."
+    return (state + " Plugin hooks are documented for the Antigravity App and command line tool only,"
+            " so in the IDE the guard may not run even when installed.")
+
+
+def probe(env: dict[str, str], harness: str = "") -> str:
     if env.get("JIGS_GUARD", "").lower() in ("off", "0", "false", "no"):
         return ("OFF            JIGS_GUARD=off is set: a registered guard lets every command"
                 " through. The skill's rules hold as text.")
+    antigravity = harness == "antigravity"
+    if antigravity or (not env.get("CLAUDECODE") and env.get("ANTIGRAVITY_APP_DATA_DIR")):
+        return ("ABSENT         Antigravity ran this and no guard stopped it: the jigs guard is not"
+                " registered in this session. The skill's rules hold as text. " + antigravity_hint(env))
     if not env.get("CLAUDECODE"):
         return ("NOT_AVAILABLE  not run by Claude Code: this harness has no plugin hooks, so no"
                 " guard can answer here. The skill's rules hold as text.")
@@ -74,7 +159,10 @@ def probe(env: dict[str, str]) -> str:
 
 
 def main() -> int:
-    print(probe(dict(os.environ)))
+    # Read by hand: argparse exits 2 on an argument it does not know, and this always exits 0.
+    args = " ".join(sys.argv[1:]).replace("--harness=", "--harness ").split()
+    harness = "antigravity" if ("--harness", "antigravity") in zip(args, args[1:]) else ""
+    print(probe(dict(os.environ), harness))
     return 0
 
 
