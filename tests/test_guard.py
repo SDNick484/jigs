@@ -673,5 +673,93 @@ class Hook(Case):
         self.assertIn("${CLAUDE_PLUGIN_ROOT}/hooks/guard.py", entry["hooks"][0]["command"])
 
 
+
+class Antigravity(Case):
+    """The script as Antigravity runs it: `toolCall` in, a flat decision (or `{}`) out."""
+
+    def raw(self, event: object, env: dict[str, str] | None = None) -> str:
+        done = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(event), text=True,
+                              capture_output=True, env={**ENV, **(env or {})})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def hook(self, command: str, cwd: Path, arg_cwd: Path | None = None, env: dict[str, str] | None = None,
+             tool: str = "run_command") -> dict:
+        args = {"CommandLine": command, "WaitMsBeforeAsync": 500}
+        if arg_cwd:
+            args["Cwd"] = str(arg_cwd)
+        event = {"hookEventName": "PreToolUse", "cwd": str(cwd), "toolCall": {"name": tool, "args": args}}
+        return json.loads(self.raw(event, env))
+
+    def test_a_refusal_has_the_two_keys_antigravity_reads_and_no_other(self) -> None:
+        out = self.hook("git commit --no-verify -m x", self.start_run())
+        self.assertEqual(set(out), {"decision", "reason"})
+        self.assertEqual(out["decision"], "deny")
+        self.assertTrue(out["reason"].startswith("jigs guard: --no-verify"), out["reason"])
+
+    def test_the_documented_top_level_folder_is_enough(self) -> None:
+        tree = self.start_run()
+        self.assertEqual(self.hook("git push origin main", tree)["decision"], "deny")
+        self.assertEqual(self.hook("git push origin main", self.clone)["decision"], "deny")
+
+    def test_the_commands_own_folder_wins_over_the_top_level_one(self) -> None:
+        tree = self.start_run()
+        outside = self.clone.parent
+        command = "git commit --no-verify -m x"
+        self.assertEqual(self.hook(command, outside), {})
+        self.assertEqual(self.hook(command, outside, arg_cwd=tree)["decision"], "deny")
+        self.assertEqual(self.hook(command, tree, arg_cwd=outside), {})
+
+    def test_with_no_folder_given_it_is_the_one_the_hook_runs_in(self) -> None:
+        tree = self.start_run()
+        event = {"toolCall": {"name": "run_command", "args": {"CommandLine": "git commit --no-verify -m x"}}, "cwd": ""}
+        done = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(event), text=True,
+                              capture_output=True, env=ENV, cwd=tree)
+        self.assertEqual(json.loads(done.stdout)["decision"], "deny")
+
+    def test_a_base_that_is_not_the_default_branch_always_asks(self) -> None:
+        # `ask` would be skipped after "Always Allow"; `force_ask` is not.
+        out = self.hook("gh pr create --base claude/app-first --fill", self.clone)
+        self.assertEqual(set(out), {"decision", "reason"})
+        self.assertEqual(out["decision"], "force_ask")
+        self.assertIn("'claude/app-first'", out["reason"])
+
+    def test_what_no_rule_covers_passes_through(self) -> None:
+        tree = self.start_run()
+        for command in ("git status", "git commit -m x", "ls"):
+            with self.subTest(command=command):
+                self.assertEqual(self.hook(command, tree), {})
+
+    def test_another_tool_passes_through(self) -> None:
+        tree = self.start_run()
+        for tool in ("view_file", "write_to_file", "Bash"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.hook("git commit --no-verify -m x", tree, tool=tool), {})
+
+    def test_the_probe_is_stopped_with_the_answer(self) -> None:
+        out = self.hook(f"python3 {Probe.PROBE}", self.clone)
+        self.assertEqual(out["decision"], "deny")
+        self.assertTrue(out["reason"].startswith("jigs guard: PRESENT"), out["reason"])
+
+    def test_the_owner_can_turn_it_off(self) -> None:
+        tree = self.start_run()
+        for command in ("git commit --no-verify -m x", f"python3 {Probe.PROBE}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.hook(command, tree, env={"JIGS_GUARD": "off"}), {})
+
+    def test_a_guard_that_cannot_decide_lets_the_call_through(self) -> None:
+        tree = self.start_run()
+        for call in (None, [], "run_command", {}, {"name": "run_command"}, {"name": "run_command", "args": None},
+                     {"name": "run_command", "args": {"CommandLine": 7}}):
+            with self.subTest(call=call):
+                self.assertEqual(self.raw({"toolCall": call, "cwd": str(tree)}), "{}")
+        event = {"toolCall": {"name": "run_command", "args": {"CommandLine": "git push"}}, "cwd": str(self.clone)}
+        with mock.patch.object(guard, "check", side_effect=RuntimeError("boom")), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(event))), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(guard.main(), 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+
+
 if __name__ == "__main__":
     unittest.main()

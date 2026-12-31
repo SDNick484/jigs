@@ -34,7 +34,40 @@ number: an install follows the commits on `main`. A marketplace you add yourself
 on its own until you turn that on under `/plugin`, Marketplaces; `/plugin marketplace update jigs`
 takes the changes by hand.
 
-The plugin also carries a guard for `issue-queue`, and for the merges of `sibling-sweep`
+### Antigravity: as a native plugin
+
+The same repository is an Antigravity plugin: the skills, the guard below, and the two pull request
+lines of [Any session](#any-session-two-lines-for-your-global-instructions) as a rule that applies
+in every session while the plugin is enabled. Clone it into the folder for the scope you want:
+
+| Scope | Folder |
+|---|---|
+| Every workspace | `~/.gemini/config/plugins/jigs` |
+| One workspace | `.agents/plugins/jigs` at the workspace's root |
+
+```sh
+git clone https://github.com/SDNick484/jigs ~/.gemini/config/plugins/jigs
+```
+
+`git -C ~/.gemini/config/plugins/jigs pull` takes later changes. Start a new session after either.
+`agy plugin install https://github.com/SDNick484/jigs` is the documented command for installing
+from GitHub, but Antigravity detects an update by its version number and this plugin has none, so
+don't count on that copy being updated for you. `agy plugin disable jigs` turns the plugin off.
+
+For the skills without the guard and the rule, register a clone's `skills/` folder in
+`~/.gemini/config/skills.json` (every workspace) or `.agents/skills.json` (one workspace):
+
+```json
+{ "entries": [{ "path": "~/src/jigs/skills" }] }
+```
+
+Antigravity documents plugin hooks for its App and its command line tool. Its IDE documentation
+does not say that they run there, so in the IDE the guard may be absent. `issue-queue`'s `Guard:`
+line (below) is how to tell.
+
+### The guard
+
+Both plugins carry a guard for `issue-queue`, and for the merges of `sibling-sweep`
 (`hooks/guard.py`), a hook that reads each shell
 command before it runs. A skill's rules are text a worker can still get wrong; the guard refuses
 the command instead. It needs `python3` on the `PATH`.
@@ -60,22 +93,29 @@ a run, because a pull request opened against another pull request's branch merge
 and stops there; the question says to use the default branch instead, and moving a base to the
 default branch is never asked about. The guard reads the command as text. It is not a sandbox: it
 stops the honest mistake, and misses what it cannot work out from that (such as a branch name held
-in a variable, a command built by `xargs`, a git alias, or a script that calls git itself). To turn it off, start Claude Code with `JIGS_GUARD=off` in the environment.
+in a variable, a command built by `xargs`, a git alias, or a script that calls git itself).
+
+To turn it off, start Claude Code with `JIGS_GUARD=off` in the environment. The guard honors the same
+variable in Antigravity, but Antigravity does not document that a hook sees the environment it was
+started in; `agy plugin disable jigs` is the documented way there, and turns off the skills too.
 
 #### Which install carries the guard
 
 | Install | The skills | The guard |
 |---|---|---|
-| The plugin from this repository's marketplace (above) | Yes | Yes |
+| Claude Code: the plugin from this repository's marketplace (above) | Yes | Yes |
+| Antigravity App or command line tool: the native plugin (above) | Yes | Yes |
+| Antigravity IDE: the native plugin | Yes | Not documented; check the `Guard:` line |
+| Antigravity: `skills/` registered in `skills.json` (above) | Yes | No |
 | A skill uploaded to a Claude account. Claude Code loads it as a plugin from the account's uploads, but that plugin holds `skills/` only | Yes | No |
 | `npx skills add`, or a copied `skills/<name>/` (below) | Yes | No |
 
 So the skill's text can arrive without its guard. On 2026-12-11 a session on a machine that had
 only the uploaded copy stacked seven pull requests with each base typed by hand. The guard would
 have asked about every one; it was not there, and four of them merged into the branch below. For
-the guard on a machine, install the plugin from this repository's marketplace on that machine, and
-drop the uploaded copy, so the skill loads once and from the install that has the hook. A plugin is
-installed per machine; each machine you run from needs it.
+the guard on a machine, install the plugin on that machine (in Claude Code, from this repository's
+marketplace), and drop the copy without it, so the skill loads once and from the install that has
+the hook. A plugin is installed per machine; each machine you run from needs it.
 
 `issue-queue` checks at the start of every run and says on its plan's `Guard:` line whether the
 guard answered (`present`), did not (`absent`, with the likely reason), was turned off, or cannot
@@ -83,13 +123,14 @@ exist in that harness (`not available here`). The check is a command the guard i
 (`skills/issue-queue/scripts/guard_probe.py`): when the stop comes back, the hook is registered in
 that session. A missing guard is reported, not a reason to stop: the skill's rules hold as text.
 
-A plugin reaches Claude Code only. A skill saved to a Claude account, or installed in another
-harness, is a separate copy and is updated the way it was installed.
+Each install is a separate copy, a skill saved to a Claude account included, and is updated the way
+it was installed.
 
 ### Any session: two lines for your global instructions
 
-The guard needs the plugin, and a skill's rules reach only a session that loads the skill. A
-session that just opens pull requests (building from a pasted prompt, say) may have neither; it
+The Antigravity plugin brings these two lines with it (`rules/AGENTS.md`); everywhere else you add
+them yourself. The guard needs the plugin, and a skill's rules reach only a session that loads the
+skill. A session that just opens pull requests (building from a pasted prompt, say) may have neither; it
 always reads your global instructions (in Claude Code, `~/.claude/CLAUDE.md`; in another harness,
 its global rules file). These two lines carry the rule it needs:
 
@@ -210,13 +251,26 @@ Three requests, in order. Each stops and shows you something before it changes a
 
 By default Antigravity asks you to approve each shell command that is not on its allowlist, and a
 queue run issues many of them from several workers at once. A worker waiting for an approval
-holds up its lane. Two ways to let a run through:
+holds up its lane. The setting is `Tool Execution Policy` (`Auto-Execution Policy` in some places):
 
-- **Set the project's execution policy** to run commands in the sandbox, or to always proceed.
-  The skill tells workers to stay inside `<clone>/.worktrees/` and never push or merge, and only
-  the orchestrator pushes and opens pull requests. Those are instructions, not a barrier: with
-  always proceed, nothing asks you before any command, and that includes a push, a merge, and a
-  release.
+| Value | What it does with a shell command |
+|---|---|
+| `request-review` | Asks, unless an allow rule covers it. The default |
+| `proceed-in-sandbox` | Runs it without asking when it runs in the sandbox, and asks otherwise |
+| `always-proceed` | Runs it without asking, unless an ask or deny rule matches |
+| `strict` | Asks every time, before file reads too, even when an allow rule matches |
+
+Two ways to let a run through:
+
+- **Set the policy to `proceed-in-sandbox` or `always-proceed`, with the plugin installed.** The
+  skill tells workers to stay inside `<clone>/.worktrees/` and never push or merge, and only the
+  orchestrator pushes and opens pull requests. Those are instructions. The plugin's guard is what
+  acts on them when nobody is asked: it answers `deny` to the commands a run never makes, which
+  blocks them, and `force_ask` to a pull request base that is not the default branch, which asks
+  you even after "Always Allow". It covers the commands in the table under
+  [The guard](#the-guard) and is not a sandbox. Without it (a skills-only install, or a
+  `Guard:` line that does not say `present`), `always-proceed` lets a push, a merge, and a release
+  go through unasked.
 - **Or keep approvals and allowlist only the read-only scripts**, each by its full path, so you
   are still asked before a push, a merge, or a release:
   - `python3 <skill-dir>/scripts/scan_queue.py`
@@ -239,7 +293,24 @@ allowlist matches how a command starts and not what it does:
   `git log --output`).
 - `pytest` and the other gate tools run the code on the branch, which can do anything you can.
 
-The setting names are Antigravity's as of November 2026.
+Whichever you choose, a plugin in `~/.gemini/config/plugins/` is outside your workspace, and by
+default the agent may not read there. If a skill cannot open its own scripts or references, allow
+`Non-Workspace File Access`, which opens every other folder you can read too, or install the plugin
+in the workspace.
+
+The names `Tool Execution Policy`, `Auto-Execution Policy`, and `Non-Workspace File Access` come from
+one Antigravity session in December 2026. Google's documentation has the same settings under other
+names, which differ by surface: "Terminal command auto execution" and "Agent non-workspace file
+access" in the App, and `toolPermission` and `allowNonWorkspaceAccess` in the command line tool's
+`settings.json`. The four values above are the command line tool's. The `Guard:` line, not this
+page, says whether the guard runs in your session.
+
+**Remote Antigravity notes.** Where a remote session's network allows only reads through GitHub's
+GraphQL API, `gh pr create` and the other `gh` commands that write through GraphQL fail; the REST
+form (`gh api repos/OWNER/REPO/...`) works, and it is what the skills' scripts use for writes. A
+skill that spans repositories (`sibling-sweep`, `retro`) reaches only the repositories attached to
+the remote project. Work on your own network, on a host, or with Portage (`go-live`, `deploy-check`,
+`hardware-run`, `overlay-bump`) needs a local session.
 
 You don't write the header lines (`Builds on`, `Runs after`, `Needs the owner`) yourself. The
 skill derives them from the plan, so the plan is where to be precise. Per task:
