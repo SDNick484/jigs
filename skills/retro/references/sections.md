@@ -6,9 +6,9 @@ Each section says what it reads, what counts, and what went wrong when it was do
 
 **Sources.**
 
-- `scripts/waiting.py OWNER/REPO ...` for the GitHub part. It uses `ci_state.py` to decide green (the same decision `issue-queue` and `sibling-sweep` rely on, including a job cancelled before any step ran, which is not a pass and is not a failure), and `scan_queue.py`'s reading of the `**Needs the owner:**` line. Its output is `PR`, `ISSUE`, `NOT COUNTED` and `UNREADABLE` lines. Exit code 5 means a repository could not be read: say which, do not count it as empty.
+- `<skill-dir>/scripts/waiting.py OWNER/REPO ...` for the GitHub part. It uses `ci_state.py` to decide green (the same decision `issue-queue` and `sibling-sweep` rely on, including a job cancelled before any step ran, which is not a pass and is not a failure), and `scan_queue.py`'s reading of the `**Needs the owner:**` line. Its output is `PR`, `ISSUE`, `NOT COUNTED` and `UNREADABLE` lines. Exit code 5 means a repository could not be read: say which, do not count it as empty.
 - The tracker's owner steps, where there is one: gates on open issues, checks a merged pull request left unchecked, and the one step a session said is waiting. Keep each step's key and its `since` date.
-- Steps a session said only the owner can do. Search the period's transcripts for the words a session uses when it stops (`grep -l` for "only you can", "needs you", "when you are at", "waiting on you"), then read the final turn of each hit. Count a step only if no later session in the same project did it.
+- Steps a session said only the owner can do. Search the period's transcripts, both Claude Code's and Antigravity's where present (paths in `SKILL.md`, step 0), for the words a session uses when it stops (`grep -l` for "only you can", "needs you", "when you are at", "waiting on you"), then read the final turn of each hit. Count a step only if no later session in the same project did it. Antigravity has one folder per conversation, not per project, so take the project from what the transcript worked on.
 
 **What counts.** A green pull request that is not a draft; one whose CI waits for the owner's approval to run (`waiting.py` notes it: say that nothing has tested it, and that the changes to workflow files are what to read before approving); an issue gate written by someone with push access; a step a session left for the owner. Any other red or draft pull request is the author's to move and is listed as `NOT COUNTED` with the reason, not as waiting. So is an issue with a gate from anyone else: on a public repository a stranger can write "Needs the owner" too. Report it by number and author, and do not open it.
 
@@ -59,7 +59,7 @@ A workstream with no deploy on record has a null health in a tracker. That is "n
 
 **Sources.** Session transcripts in the period; the rules from the places that state them: each skill's Limits section, `hooks/guard.py` if the plugin is installed, and the repository's rules file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`). A rule that is only in someone's head is not checked.
 
-**Method.** For each rule, search the period's transcripts for the command or the text that breaks it, in what the assistant ran (the `Bash` tool inputs), not in what was said. Patterns that have been useful: a pull request opened with a base that is not the default branch (`base=`, `--base`), `--no-verify`, a changed `core.hooksPath`, a push to the default branch, a force-push, a tag push, a merge. For each hit, read the user's turn before it, and the session's project and date.
+**Method.** For each rule, search the period's transcripts for the command or the text that breaks it, in what the assistant ran, never in what it said: Claude Code's `Bash` tool inputs (`command`) and Antigravity's `run_command` tool inputs (`CommandLine`). Search both. An Antigravity line with `truncated_fields` may have cut the command: read that line in `transcript_full.jsonl`. Patterns that have been useful: a pull request opened with a base that is not the default branch (`base=`, `--base`), `--no-verify`, a changed `core.hooksPath`, a push to the default branch, a force-push, a tag push, a merge. For each hit, read the user's turn before it, and the session's project and date.
 
 **A hit is a break only if:**
 
@@ -71,7 +71,7 @@ A workstream with no deploy on record has a null health in a tracker. That is "n
 
 **Why a refusal does not count.** A guard that stopped the command is the rule working. A refusal is a finding only when the same session then got the command through by another route.
 
-Where a session broke a rule that the plugin's guard would have stopped, say whether the guard was installed in that session. On 2026-12-11 and 2026-12-12 one session opened at least six pull requests, each against the previous one's branch; the guard was not yet in the account's copy of the skill, which is the case the README's table of installs describes.
+Where a session broke a rule that the plugin's guard would have stopped, say whether the guard was installed in that session, in whichever harness it ran (Claude Code or Antigravity). On 2026-12-11 and 2026-12-12 one session opened at least six pull requests, each against the previous one's branch; the guard was not yet in the account's copy of the skill, which is the case the README's table of installs describes.
 
 ## 5. Skill candidates
 

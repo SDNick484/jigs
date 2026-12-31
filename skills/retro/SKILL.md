@@ -25,9 +25,12 @@ When it stops early it says which section, which source could not be read, and w
 
 Ask for the period if the request has none; two weeks is the usual one. Then write down, before reading anything, which sources this session has:
 
-- **Repositories**: always. The candidates are the owner's repositories pushed in the period, from a listing made now: `gh repo list OWNER --limit 100 --json nameWithOwner,isArchived,pushedAt`, archived ones removed. Never a list from memory. Why: a list from memory is how a review of nine repositories covers five.
+- **Repositories**: always. The candidates are the owner's repositories pushed in the period, from a listing made now: `gh repo list OWNER --limit 100 --json nameWithOwner,isArchived,pushedAt`, archived ones removed. Never a list from memory. Why: a list from memory is how a review of nine repositories covers five. In a remote environment whose GitHub token is scoped to a project, the listing may name repositories the session cannot inspect unless they are attached to it: report an unreadable repository as missing, not as empty.
 - **A workstream tracker**: only if the session has tools for one. Read it with its read tools only.
-- **Session history**: only if transcripts are on this machine (Claude Code keeps them under `~/.claude/projects/`, one folder per project, one JSONL file per session). Search them with `grep`; never read one whole. Say how many sessions fall in the period.
+- **Session history**: only if transcripts are on this machine. Search them with `grep`; never read one whole. Say how many sessions fall in the period, which stores were searched, and which were absent.
+  - Claude Code: `~/.claude/projects/`, one folder per project, one JSONL file per session.
+  - Antigravity: `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`. `<appDataDir>` is `$ANTIGRAVITY_APP_DATA_DIR` when set, and otherwise each of `~/.gemini/antigravity/` (App), `~/.gemini/antigravity-cli/` (CLI), and `~/.gemini/antigravity-ide/` (IDE). Read `transcript_full.jsonl` only for a line that has `truncated_fields`. In a remote environment only the current session's transcript is on disk.
+  - Those three directories are documented. The path under them, `transcript_full.jsonl`, `truncated_fields`, the variable, and what a remote environment keeps are not: they were written down from an Antigravity session in December 2026. Where the path is not there, report the store as absent, not empty.
 - **The skill catalog**: this repository's `skills/` and README table, and its `Prompt:` issues, open and closed. If the session has none of these, section 5 cannot say "listed" or "rejected" and says so.
 
 The report's header names each source used and each one missing. A reader who sees no tracker line must be able to tell "there was none" from "it was not asked".
