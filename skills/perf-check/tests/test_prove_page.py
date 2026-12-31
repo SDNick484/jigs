@@ -265,7 +265,8 @@ class Handler(unittest.TestCase):
         for encoding, most in (({"content_encoding": "gzip"}, 1), ({}, 100)):
             self.waits.clear()
             self.visit(net={"latency": 0, "downloadThroughput": 1000}).handle(self.route(body=b"a" + b"x" * 99_999, **encoding))
-            self.assertTrue(most - 1 < sum(self.waits) / 1000 <= most, (encoding, self.waits))
+            # Rounded: the wait is (now + seconds) - now, on a clock reading that is not a round number.
+            self.assertTrue(most - 1 < round(sum(self.waits) / 1000, 6) <= most, (encoding, self.waits))
 
 
 # ---- with a browser ----
