@@ -4,11 +4,11 @@ A capture is what a real device returned, saved so the tests can replay it: a co
 
 ## The sequence
 
-1. **Take it with the repo's own tool** (its diagnostic command's dump option, or whatever the repo's `CLAUDE.md` names). That tool scrubs on the way out. Do not save raw responses by other means.
+1. **Take it with the repo's own tool** (its diagnostic command's dump option, or whatever the repo's agent rules file, `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`, names). That tool scrubs on the way out. Do not save raw responses by other means.
 2. **Write it outside the tracked tree first** (a scratch directory), not into the fixtures directory. A file that is already where the tests look gets committed by the next `git add`.
 3. **Scan it.**
    ```sh
-   python3 scripts/scan_capture.py SCRATCH_DIR --deny FILE
+   python3 <skill-dir>/scripts/scan_capture.py SCRATCH_DIR --deny FILE
    ```
    `--deny FILE` is a list the person writes, one term per line: their own name, household and room names, network names, hostnames, the vendor account's display name. No pattern can know these. Keep the file out of the repo. The last line of the output says how many terms were read: check it.
 
@@ -37,7 +37,7 @@ These are not failures. Each is a question for the person:
 - **Identity keys with a value** (a serial, a session id, a location, a time zone, a host name): is this unique to their setup? Mask unless they say it is fine.
 - **Partly masked values** (the last part of an address left visible): enough to tell devices apart in a test, and usually enough to say so in the PR and move on. The person decides.
 - **Opaque tokens**: a hash can embed an account name. If nobody knows what it is, mask it.
-- **Names of devices, rooms and activities**: a capture is not much use without them, and the repo may accept them. That is the repo's rule; in a public repo, ask once and write the answer into the repo's `CLAUDE.md`.
+- **Names of devices, rooms and activities**: a capture is not much use without them, and the repo may accept them. That is the repo's rule; in a public repo, ask once and write the answer into the repo's rules file.
 
 Record what was accepted in the PR description, so the reviewer sees it was a decision.
 

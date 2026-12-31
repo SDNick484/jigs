@@ -24,7 +24,7 @@ When it stops early it says: which step, what was sent and what came back, what 
 
 ## 0. Read the repo first, every run
 
-Read the repo's `CLAUDE.md`, the checklist's own preamble and its "recording a result" section, the registry's docstring, and `CONTRIBUTING.md`. Write down for this run:
+Read the repo's agent rules file (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`), the checklist's own preamble and its "recording a result" section, the registry's docstring, and `CONTRIBUTING.md`. Write down for this run:
 
 - where the registry and the checklist are, and the status words the registry uses;
 - how a step is run (the repo's own command for calling a tool, its dry-run switch, its simulator);
@@ -38,8 +38,10 @@ Where these disagree with this skill, the repo wins. The skill knows the shape o
 
 ## 1. Plan the run
 
+The scripts are in this skill's directory, not in the repo: `<skill-dir>` is the directory holding this `SKILL.md`.
+
 ```sh
-python3 scripts/assumption_map.py --root REPO --steps 10-13
+python3 <skill-dir>/scripts/assumption_map.py --root REPO --steps 10-13
 ```
 
 It prints each chosen step with the assumptions it confirms and their status now, the unchecked assumptions *outside* those steps, and any the checklist has no step for. Tell the person, before starting:
@@ -81,7 +83,7 @@ One observation is stated in up to a dozen places, and each run in the evidence 
 
 1. The registry: status, note, and the claim if it was corrected. One shared description of the run (date, devices, versions, how driven) that every note cites.
 2. The checklist: what was observed, under the step, dated; the summary table; the preamble's "steps N to M have run".
-3. Every status table and status paragraph (README, protocol document, the repo's `CLAUDE.md`), and the changelog.
+3. Every status table and status paragraph (README, protocol document, the repo's rules file), and the changelog.
 4. Code, simulator and tests for anything contradicted or corrected. A fix to the checklist's own wording where a step misled.
 5. Captures and the test that replays them (step 5).
 
@@ -92,7 +94,7 @@ Commit code fixes separately from the record, and before it, so the record's dif
 `references/captures.md` has the detail. The sequence:
 
 ```sh
-python3 scripts/scan_capture.py PATH_TO_CAPTURES [--deny FILE]
+python3 <skill-dir>/scripts/scan_capture.py PATH_TO_CAPTURES [--deny FILE]
 ```
 
 Take captures with the repo's own tool (it scrubs), then scan them. A "must fix" means the repo's scrubber missed a field: fix the scrubber and add a test in their own commit, take or scrub the capture again, scan again. Go through the "look at" list with the person: each is theirs to accept or mask. Ask them for a `--deny` file of the names no pattern can know. A file or a key it shows as `<file 2>` or `<key 3>` has the finding in its own name: run it again with `--show` in the person's terminal, not here, to see it. `not-json` means the file is cut short: take it again. Only then add the captures, and never a raw debug log.
@@ -100,7 +102,7 @@ Take captures with the repo's own tool (it scrubs), then scan them. A "must fix"
 ## 6. Check
 
 ```sh
-python3 scripts/assumption_map.py --root REPO --base origin/MAIN
+python3 <skill-dir>/scripts/assumption_map.py --root REPO --base origin/MAIN
 ```
 
 Fix everything under "must fix". Read every line under the two "re-read" lists and either update it or decide it is still true; most are still true, and the one that isn't is why the list exists. Then run the repo's full check from step 0, including its own registry-against-docs test.

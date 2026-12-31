@@ -179,7 +179,9 @@ class RegistryTests(RepoCase):
 
     def test_no_registry_is_a_setup_error_that_says_what_to_pass(self):
         (self.root / "src/thing/assumptions.py").unlink()
-        self.assertIn("--registry", self.fails())
+        message = self.fails()
+        self.assertIn("--registry", message)
+        self.assertIn("CLAUDE.md, AGENTS.md, or GEMINI.md", message)
 
     def test_a_registry_under_another_name_can_be_passed(self):
         (self.root / "src/thing/assumptions.py").rename(self.root / "src/thing/claims.py")

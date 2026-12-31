@@ -4,6 +4,10 @@ Most devices a server talks to also have an admin page: a router's client list, 
 
 This file is for that case. Without a browser tool nothing here applies, and the step's readings are the person's, as before.
 
+As of December 2026, in Antigravity the browser is a `browser` subagent, which the main agent can start (`invoke_subagent(TypeName="browser", ...)`, a form seen in a session and not documented). Give it this file's limits in its task, since it does not have them otherwise.
+
+In a remote session, the browser may not reach a device on the person's network, or may give them no way to sign in. Check before offering. If either is so, don't offer a takeover: the person reads the values out, as before.
+
 ## What a page is evidence of
 
 It is the second kind of evidence in step 2 (another source reported it), and never the first. Nobody saw anything happen in the room.
