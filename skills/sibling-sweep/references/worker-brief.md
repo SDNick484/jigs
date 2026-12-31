@@ -20,7 +20,7 @@ The change:
 - Applies to: <the files the probe listed for this repository>. If you find another file it should
   apply to, apply it there too and say so.
 
-Repo rules (from its CLAUDE.md and CONTRIBUTING.md; they win over this brief):
+Repo rules (from its CLAUDE.md, AGENTS.md, or GEMINI.md, and CONTRIBUTING.md; they win over this brief):
 - Gate: <exact commands>
 - Do not edit: <shared or generated files>. If the change seems to need it, stop and report.
   <for a sync that needs adaptation: "These change only by running <the source repository's per-member sync command>,
@@ -47,6 +47,16 @@ Do:
 8. Reply with: commit SHA, the gate's exact summary line, each element's answer, your working
    for the derived part, what else you noticed, and anything you could not do. Do not say "CI is green": you have not seen CI.
    Reply once, when nothing you started is still running; that reply ends your work.
+```
+
+## Antigravity runs only
+
+Add to the brief, under its repo rules, only when the workers run in Antigravity. There a shell command can stop and wait for a person's approval. `Cwd` was seen in a session and is not documented.
+
+```text
+- Read, search and edit files with your file tools, not with cat, grep or find in a shell.
+- Keep shell commands few.
+- Don't `cd`: use `git -C <checkout>` and full paths, or run_command's `Cwd` if your tool has it.
 ```
 
 ## Preparing a checkout

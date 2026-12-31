@@ -1,5 +1,7 @@
 # Who merges a sweep's PRs
 
+In the commands below, `<skill-dir>` is the directory holding this skill's `SKILL.md`, not a repository being swept.
+
 ## The question (step 4)
 
 Asked once per sweep, with the plan. Use your harness's question tool if it has one; otherwise ask in plain text and carry on.
@@ -36,10 +38,10 @@ Go through every PR in the list before the first merge. A held PR stays open and
 |---|---|
 | The head moved since the table | `merge_pr.py --at <recorded commit>` refuses it. A new green CI does not clear it: the table the owner saw was about another commit. |
 | The diff touches a file outside the paths the plan named | The command below the table, each path against the plan's **Paths a PR may touch**. |
-| No CI ran, or a check is pending or missing | `python3 scripts/ci_state.py OWNER/REPO <PR>`. `GREEN` also counts skipped checks, and it cannot name one that never reported. So read its lines: at least one check ran and passed, and every job the repository's workflows run for this PR is there. |
+| No CI ran, or a check is pending or missing | `python3 <skill-dir>/scripts/ci_state.py OWNER/REPO <PR>`. `GREEN` also counts skipped checks, and it cannot name one that never reported. So read its lines: at least one check ran and passed, and every job the repository's workflows run for this PR is there. |
 | The PR changed a job that CI could not exercise | The diff touches a workflow, or a script one calls, and the changed job runs only on a tag, a release, a schedule, or by hand. Its green checks say nothing about that job. |
 | A push to the default branch publishes, releases, deploys, or starts a paid run | Read the triggers of every workflow as the PR leaves them: `on: push` that covers the default branch, and `workflow_run` that follows one of those. Then what those jobs do. A host can also deploy on a push without a workflow: look for its config file, and at `gh api "repos/OWNER/REPO/deployments?per_page=5"`. |
-| The repository's rules say a person reviews | Its `CLAUDE.md`, `CONTRIBUTING.md`, PR template, or `CODEOWNERS` (step 0). A review GitHub itself requires is one `merge_pr.py` sees. |
+| The repository's rules say a person reviews | Its `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`, `CONTRIBUTING.md`, PR template, or `CODEOWNERS` (step 0). A review GitHub itself requires is one `merge_pr.py` sees. |
 | `merge_pr.py` printed `REFUSED` | Whatever the reason. It is final for this sweep: never merge that PR another way. |
 
 ```sh
@@ -53,7 +55,7 @@ In the table's order, one repository after another, and never the next merge bef
 **1. Merge**, with the branch and the full commit from the record:
 
 ```sh
-python3 scripts/merge_pr.py OWNER/REPO <PR> --head <branch> --at <recorded commit> \
+python3 <skill-dir>/scripts/merge_pr.py OWNER/REPO <PR> --head <branch> --at <recorded commit> \
     --method squash,merge,rebase --apply
 ```
 
@@ -69,7 +71,7 @@ GitHub works out whether a PR can merge in the background, and right after a pus
 
 ```sh
 sha=$(gh api repos/OWNER/REPO/pulls/<PR> --jq .merge_commit_sha)
-python3 scripts/ci_state.py OWNER/REPO "ref:$sha" --wait
+python3 <skill-dir>/scripts/ci_state.py OWNER/REPO "ref:$sha" --wait
 gh api --paginate "repos/OWNER/REPO/actions/runs?head_sha=$sha&per_page=100" \
     --jq '.workflow_runs[] | [.event, .actor.login, .name, .status, (.conclusion // "-"), .html_url] | @tsv'
 ```

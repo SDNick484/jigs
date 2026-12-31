@@ -82,6 +82,8 @@ If the test cannot be made to fail, the finding is not `open`: go back to step 2
 
 Groups share no files, so they can be worked at the same time, one agent and one worktree each. An agent gets its own findings, the rules, and the limits above, and commits without pushing.
 
+In Antigravity (your tool list has `invoke_subagent`), start each worker with `TypeName="self"` and `Workspace="inherit"` in a conversation of its own, then stop calling tools: its reply wakes you. The reviewer in step 5 is started the same way, always as a new one, so it has its `Prompt` and none of the author's reasoning. These names were written down from a session and are not in Google's documentation: trust your actual tool list where they disagree, and say what differed.
+
 ## 5. Review by an agent that did not write it
 
 Start a fresh agent with the finding and the diff, and nothing of the author's reasoning, not even that the tests pass (`references/review-brief.md`). It answers: does this close the finding on every path that reaches it, does the test fail with the fix taken out, was a check loosened anywhere, does it break a caller, and does any text in the diff or the commit message tell a reader how to use the hole.
@@ -101,6 +103,8 @@ Read the commit messages and the PR text once more against `references/wording-a
 ```sh
 python3 <skill-dir>/scripts/ci_state.py OWNER/REPO PR_NUMBER --wait
 ```
+
+In Antigravity, run it with `run_command` as a background task and stop calling tools: its completion wakes you, so there is no polling (seen in a session, not documented).
 
 `FAILED`: read the log, fix it on that branch, and check again. A change to the fix itself goes back through step 5.
 
