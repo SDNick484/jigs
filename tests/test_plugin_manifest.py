@@ -38,6 +38,8 @@ class Manifests(unittest.TestCase):
                 self.assertIsNotNone(front, "SKILL.md starts with frontmatter")
                 self.assertRegex(front.group(1), rf"(?m)^name: {re.escape(skill.name)}$")
                 self.assertRegex(front.group(1), r"(?m)^description: \S")
+                # Claude.ai refuses an uploaded skill whose description has an XML tag, and reads `<package>` as one.
+                self.assertNotRegex(front.group(1), r"[<>]", "no angle brackets in the frontmatter")
 
     def test_the_readme_names_every_skill_the_plugin_installs(self) -> None:
         readme = (ROOT / "README.md").read_text()
